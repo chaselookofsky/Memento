@@ -45,9 +45,14 @@ label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 999px; font-size: 14px; z-index: 99; }
 .progress { height: 6px; background: var(--line); border-radius: 99px; overflow: hidden; }
 .progress > div { height: 100%; background: var(--accent); width: 0; transition: width .2s; }
-.modal { position: fixed; inset: 0; background: rgba(20,16,12,.75); display: grid; place-items: center; z-index: 50; padding: 16px; }
-.modal .card { width: min(480px, 100%); margin: 0; }
-video.cam { width: 100%; border-radius: 12px; background: #000; aspect-ratio: 3/4; object-fit: cover; }
+.modal { position: fixed; inset: 0; background: rgba(20,16,12,.75); display: flex; justify-content: center; align-items: flex-start; z-index: 50;
+  padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom)); overflow-y: auto; }
+.modal .card { width: min(480px, 100%); margin: 0; max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; padding-bottom: 0; }
+/* Buttons stay pinned in view so Safari's toolbar can't cover them */
+.actions { position: sticky; bottom: 0; background: var(--card); padding: 12px 0 calc(14px + env(safe-area-inset-bottom)); margin-top: 8px; border-top: 1px solid var(--line); }
+/* Keep the camera short enough that the controls under it fit on a phone screen */
+video.cam { display: block; width: 100%; height: min(52dvh, 133vw); border-radius: 12px; background: #000; object-fit: cover; }
+.wrap { padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 .aim { position: relative; }
 .aim::after { content: ''; position: absolute; inset: 15%; border: 2px dashed rgba(255,255,255,.8); border-radius: 16px; pointer-events: none; }
 .center { text-align: center; }

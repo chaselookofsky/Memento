@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Trip · Memento</title>
 <link rel="stylesheet" href="/style.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
@@ -55,7 +55,7 @@
   <label>What is it?</label><input id="gLabel" placeholder="e.g. Tile coaster for Grandma" maxlength="80">
   <label>From</label><input id="gFrom" placeholder="e.g. Maya and Leo" maxlength="80">
   <label>Message shown before the photos</label><textarea id="gMsg" maxlength="1000" placeholder="Grandma, we found this in Lisbon and thought of you."></textarea>
-  <div class="row" style="margin-top:12px"><button class="primary" id="gSave">Save</button><button id="gCancel">Cancel</button></div>
+  <div class="row actions"><button class="primary" id="gSave">Save</button><button id="gCancel">Cancel</button></div>
 </div></div>
 
 <div class="modal hide" id="objModal"><div class="card">
@@ -66,7 +66,7 @@
   <canvas id="oCanvas" hidden></canvas>
   <div class="progress" style="margin:10px 0"><div id="oProg"></div></div>
   <div class="muted small" id="oStatus">Loading the recognition model (about 25 MB, first time only)…</div>
-  <div class="row" style="margin-top:12px"><button class="primary" id="oStart" disabled>Start</button><button id="oCancel">Cancel</button></div>
+  <div class="row actions"><button class="primary" id="oStart" disabled>Start</button><button id="oCancel">Cancel</button></div>
 </div></div>
 
 <script type="module">
