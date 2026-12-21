@@ -44,18 +44,20 @@
 <script type="module">
 import { $, api, esc, dateRange, recapStats, toast } from '/common.js';
 const parts = location.pathname.split('/');
-const isKey = parts[1] === 'k';
+const isMemento = parts[1] === 'm';
 let data, slides = [], i = 0, timer = null, paused = false;
 
 async function init() {
   try {
-    data = isKey ? await api(`/api/public/key/${parts[2]}`) : await api(`/api/public/trip/${parts[2]}${location.search.includes('all=1') ? '?all=1' : ''}`);
+    const q = location.search.includes('all=1') ? '?all=1' : '';
+    data = isMemento ? await api(`/api/mementos/${parts[2]}/view${q}`) : await api(`/api/trips/${parts[2]}/view${q}`);
   } catch (e) {
-    $('#stage').innerHTML = `<div class="err"><h2>${esc(e.message)}</h2><p>If this is your gift, ask the person who gave it to check the link.</p></div>`;
+    if (/Sign in/.test(e.message)) { location.href = '/?next=' + encodeURIComponent(location.pathname + location.search); return; }
+    $('#stage').innerHTML = `<div class="err"><h2>${esc(e.message)}</h2><p><a href="/shelf" style="color:#e0b08f">Back to your shelf</a></p></div>`;
     $('#bar').hidden = true; return;
   }
   document.title = data.title;
-  const k = data.key;
+  const k = data.memento;
   slides.push({ type: 'intro', ms: 9000 });
   if (k?.message) slides.push({ type: 'message', ms: Math.min(14000, 6000 + k.message.length * 60) });
   for (const p of data.photos) slides.push({ type: 'photo', p, ms: 5500 });
@@ -65,7 +67,7 @@ async function init() {
 }
 
 function render(s) {
-  const r = data.recap || {}, k = data.key;
+  const r = data.recap || {}, k = data.memento;
   const cover = data.photos[0] ? `<div class="blur" style="background-image:url('${data.photos[0].url}')"></div>` : '';
   if (s.type === 'intro') return `${cover}<div class="panel">
       <h1>${esc(data.title)}</h1>
@@ -83,9 +85,9 @@ function render(s) {
   return `${cover}<div class="panel end">
       <h1 style="font-size:36px">${esc(data.title)}</h1>
       <p><button id="again">Play again</button></p>
-      ${k ? `<div class="card" style="text-align:left;color:var(--ink)">
+      <p><a class="btn" href="/shelf" style="color:#fff;border-color:rgba(255,255,255,.3);background:none">Back to shelf</a></p>
+      ${k?.can_reply ? `<div class="card" style="text-align:left;color:var(--ink)">
         <h3>Send a note back${k.from_name ? ` to ${esc(k.from_name)}` : ''}</h3>
-        <input id="rName" placeholder="Your name" maxlength="60">
         <textarea id="rText" placeholder="Thank you! I love it." maxlength="600" style="margin-top:8px"></textarea>
         <p><button class="primary" id="send">Send</button></p></div>` : ''}
     </div>`;
@@ -125,7 +127,7 @@ function wireEnd(el) {
   el.querySelector('#send')?.addEventListener('click', async ev => {
     ev.stopPropagation();
     try {
-      await api(`/api/public/key/${data.key.id}/reply`, { method: 'POST', body: { name: el.querySelector('#rName').value, text: el.querySelector('#rText').value } });
+      await api(`/api/mementos/${data.memento.id}/reply`, { method: 'POST', body: { text: el.querySelector('#rText').value } });
       el.querySelector('.card').innerHTML = '<h3>Sent. They\'ll see it next time they open the trip.</h3>';
     } catch (e) { toast(e.message); }
   });

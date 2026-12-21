@@ -1,49 +1,40 @@
 # Memento
 
-Travel souvenirs as keys to the trip's photos. Tap a souvenir's NFC tag, or point your camera at it, and the trip plays: a recap with dates, distance and a route map, an optional message from whoever gave it, then the photos.
+Travel souvenirs as keys to the trip's photos. Point your phone at a souvenir and the trip plays: a recap with dates, distance and a route map, a message from whoever gave it, then the photos.
 
-## What's in this prototype
+## How it works
 
-- **Trips:** upload photos from your camera roll. Dates and GPS from each photo build the recap (days, distance, places, route map). Photos are resized and stored on the server.
-- **Guest-safe photos:** hide any photo; guests and gift recipients never see hidden ones.
-- **Gift tags (NFC):** each gift gets a short link like `https://your-app.onrender.com/k/ab12cd34`. Write it to an NFC sticker and a tap opens the trip in the phone's browser; no app needed. A printable QR code is the backup.
-- **Messages and replies:** each gift shows its own message before the photos; recipients can send a note back, which appears on the trip page.
-- **Shelf souvenirs (camera):** teach the camera a souvenir by filming it for a few seconds. The **Scan a souvenir** page recognizes it and opens its trip. Recognition runs on the phone (DINOv2-small, about 25 MB, downloaded once); frames never leave the device. Your saved home location narrows the search.
-- **TV:** the player is full screen; the TV button explains screen mirroring for iPhone, Android and Chrome.
-
-Single owner for now: one password protects the owner pages. Guest links work without signing in.
+- **Accounts:** everyone signs in with email and password. Each person has their own trips, shelf and groups.
+- **Trips:** upload photos from your camera roll. Dates and GPS build the recap (days, distance, places, route map). Hide any photo; hidden photos are never shown to anyone else and are left out of the map, places and dates.
+- **Mementos:** a souvenir the camera has learned, linked to one trip. Recognition runs on the phone (DINOv2-small, about 25 MB, downloaded once); camera frames never leave the device.
+- **Gifting:** create a memento as a gift, teach the camera, then share the invite link. The recipient signs up or signs in and claims it. It moves to their shelf and they can watch that trip's visible photos.
+- **Owner control:** for each memento the trip owner can share or cancel an invite, remove or restore the holder's access, take the memento back, re-teach it, or delete it. Recipients can send a note back.
+- **Shelf and groups:** every memento you hold in one grid, with groups (e.g. "Christmas ornaments") to filter by.
+- **Scan:** matches the mementos on your shelf, narrowed by your saved home location. Recipients can teach the camera again in their own home.
 
 ## Run locally
 
 ```bash
 npm install
-npm run dev        # password: test123
+node server.js
 ```
 
-Open http://localhost:3000. The camera needs HTTPS on a phone, so test recognition on the deployed site.
+Open http://localhost:3000 and create an account. The camera needs HTTPS on a phone, so test scanning on the deployed site.
 
 ## Deploy on Render
 
-1. In Render, choose **New → Blueprint** and pick this repo. Render reads `render.yaml`.
-2. Fill in `OWNER_PASSWORD` (your sign-in password) and `CONTACT_EMAIL` (sent to OpenStreetMap with place lookups).
-3. Create. It runs on the Starter plan with a 5 GB persistent disk at `/var/data` holding the photos and the SQLite database, so nothing is lost on redeploys.
-
-## Writing an NFC tag
-
-1. Buy NTAG213 stickers (for metal souvenirs, get "on-metal" tags).
-2. Install **NFC Tools** (free, iPhone and Android).
-3. Write → Add a record → URL → paste the gift's link → Write, and hold the phone on the sticker.
-4. Stick it under the souvenir. Any recent phone tapped on it opens the trip.
-
-## Configuration
+Uses `render.yaml`: a Starter web service with a 5 GB persistent disk at `/var/data` for photos and the SQLite database.
 
 | Variable | Purpose |
 | --- | --- |
-| `OWNER_PASSWORD` | Owner sign-in password |
-| `SESSION_SECRET` | Signs the sign-in cookie (Render generates it) |
+| `SESSION_SECRET` | Signs sign-in cookies (Render generates it) |
 | `DATA_DIR` | Where photos and the database are stored |
 | `CONTACT_EMAIL` | Identifies the app to OpenStreetMap's place lookup |
+| `ADMIN_EMAIL` | The account that can use "Wipe all data" (default: the first account created) |
+| `BETA_CODE` | Optional. If set, new accounts need this code, unless they arrive through a gift invite |
+
+Data created before accounts existed is given to the first account that signs up.
 
 ## Not built yet
 
-Multiple users and accounts, claiming a gift into the recipient's own collection, voice and video messages, video clips in trips, moving photo storage to Cloudflare R2, native apps.
+Password reset and email verification (needs an email service), photo storage on Cloudflare R2, video clips, Google Photos import, native apps.

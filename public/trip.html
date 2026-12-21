@@ -4,14 +4,24 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Trip · Memento</title>
 <link rel="stylesheet" href="/style.css">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<style>
+  .mem { display: flex; gap: 12px; border-top: 1px solid var(--line); padding: 14px 0; }
+  .mem:first-child { border-top: 0; }
+  .mem .pic { width: 64px; height: 64px; border-radius: 10px; background: #e9e1d3 center/cover; flex: none; }
+  .status { font-size: 13px; margin: 2px 0 6px; }
+  .status.ok { color: var(--ok); } .status.wait { color: #a5741c; } .status.off { color: #a3401c; }
+  .acts { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 14px; }
+  .choice { display: flex; gap: 8px; margin-top: 6px; }
+  .choice label { flex: 1; margin: 0; border: 1px solid var(--line); border-radius: 12px; padding: 10px; color: var(--ink); font-size: 14px; cursor: pointer; }
+  .choice input { width: auto; margin-right: 6px; accent-color: var(--accent); }
+</style>
 </head>
 <body>
 <div class="wrap">
   <div class="top">
     <a class="brand" href="/">← Trips</a>
     <div class="row">
-      <a class="btn primary" id="playGuest">Play guest view</a>
+      <a class="btn primary" id="playGuest">Preview</a>
       <a class="btn" id="playAll">Full album</a>
     </div>
   </div>
@@ -29,8 +39,15 @@
   </div>
 
   <div class="card">
+    <h2>Mementos</h2>
+    <p class="muted small">A memento is a souvenir the camera has learned. Keep it on your shelf, or give it to someone: once they claim it, they can see this trip's photos until you remove their access.</p>
+    <div id="mems"></div>
+    <p><button class="primary" id="addMem">Add a memento</button></p>
+  </div>
+
+  <div class="card">
     <h2>Photos</h2>
-    <p class="muted small">Add photos straight from your camera roll so the dates and locations come with them. Tap <b>Hide</b> on anything guests shouldn't see.</p>
+    <p class="muted small">Add photos straight from your camera roll so the dates and locations come with them. Tap <b>Hide</b> on anything others shouldn't see; hidden photos are left out of the map and places too.</p>
     <div class="row">
       <label class="btn primary" style="margin:0;color:#fff">Add photos<input id="files" type="file" accept="image/*" multiple hidden></label>
       <span class="muted small" id="upStatus"></span>
@@ -38,41 +55,30 @@
     <div class="progress hide" id="prog" style="margin:10px 0"><div></div></div>
     <div class="grid" id="grid" style="margin-top:12px"></div>
   </div>
-
-  <div class="card">
-    <h2>Mementos</h2>
-    <p class="muted small">Every memento opens this trip. Gifts get an NFC tag; souvenirs on your own shelf can be recognized by the camera.</p>
-    <div id="keys"></div>
-    <div class="row" style="margin-top:12px">
-      <button class="primary" id="addGift">Add a gift tag</button>
-      <button id="addObject">Add a shelf souvenir</button>
-    </div>
-  </div>
 </div>
 
-<div class="modal hide" id="giftModal"><div class="card">
-  <h2 id="giftHead">Gift tag</h2>
-  <label>What is it?</label><input id="gLabel" placeholder="e.g. Tile coaster for Grandma" maxlength="80">
-  <label>From</label><input id="gFrom" placeholder="e.g. Maya and Leo" maxlength="80">
-  <label>Message shown before the photos</label><textarea id="gMsg" maxlength="1000" placeholder="Grandma, we found this in Lisbon and thought of you."></textarea>
-  <div class="row actions"><button class="primary" id="gSave">Save</button><button id="gCancel">Cancel</button></div>
-</div></div>
-
-<div class="modal hide" id="objModal"><div class="card">
-  <h2>Teach the camera this souvenir</h2>
-  <label>Name</label><input id="oLabel" placeholder="e.g. Blue rooster on the bookshelf" maxlength="80">
-  <p class="muted small">Fill the dashed box with the souvenir, press Start, then slowly move around it for a few seconds.</p>
-  <div class="aim"><video class="cam" id="oVideo" playsinline muted></video></div>
-  <canvas id="oCanvas" hidden></canvas>
-  <div class="progress" style="margin:10px 0"><div id="oProg"></div></div>
-  <div class="muted small" id="oStatus">Loading the recognition model (about 25 MB, first time only)…</div>
-  <div class="row actions"><button class="primary" id="oStart" disabled>Start</button><button id="oCancel">Cancel</button></div>
+<div class="modal hide" id="memModal"><div class="card">
+  <h2 id="memHead">New memento</h2>
+  <label>What is it?</label><input id="mLabel" placeholder="e.g. Tile coaster from Lisbon" maxlength="80">
+  <div id="whoBlock">
+    <label>Who is it for?</label>
+    <div class="choice">
+      <label><input type="radio" name="who" value="me" checked>My shelf</label>
+      <label><input type="radio" name="who" value="gift">A gift</label>
+    </div>
+  </div>
+  <div id="giftFields" class="hide">
+    <label>From</label><input id="mFrom" placeholder="e.g. Maya and Leo" maxlength="80">
+    <label>Message shown before the photos</label><textarea id="mMsg" maxlength="1000" placeholder="Grandma, we found this in Lisbon and thought of you."></textarea>
+  </div>
+  <div class="row actions"><button class="primary" id="mNext">Next: teach the camera</button><button id="mCancel">Cancel</button></div>
 </div></div>
 
 <script type="module">
 import { $, api, esc, toast, dateRange, recapStats } from '/common.js';
+import { teachObject, shareLink } from '/teach.js';
 const tripId = location.pathname.split('/').pop();
-let trip, editingKey = null;
+let trip, editing = null;
 
 async function load() {
   trip = await api(`/api/trips/${tripId}`);
@@ -93,24 +99,41 @@ async function load() {
         <button data-act="del" data-id="${p.id}" title="Delete">✕</button>
       </div>
     </div>`).join('');
-  renderKeys();
+  renderMementos();
 }
 
-function renderKeys() {
-  const origin = location.origin;
-  $('#keys').innerHTML = trip.keys.length ? trip.keys.map(k => {
-    const url = `${origin}/k/${k.id}`;
-    return `<div class="key">
-      <div class="row">${k.photo ? `<span style="width:44px;height:44px;border-radius:8px;background:#e9e1d3 url('/memento/m_${k.id}.jpg?v=${k.photo}') center/cover;flex:none"></span>` : ''}<span class="tag">${k.type === 'nfc' ? 'Gift tag' : 'Shelf souvenir'}</span><b>${esc(k.label || 'Untitled')}</b></div>
-      ${k.from_name ? `<div class="small muted">From ${esc(k.from_name)}</div>` : ''}
-      ${k.message ? `<div class="small" style="margin:4px 0">“${esc(k.message)}”</div>` : ''}
-      ${k.type === 'nfc' ? `
-        <div class="small muted" style="margin-top:6px">Write this link to an NFC sticker (free app: NFC Tools → Write → Add a record → URL):</div>
-        <div class="row" style="margin-top:4px"><span class="url grow">${esc(url)}</span><button data-act="copy" data-url="${esc(url)}">Copy</button><button data-act="qr" data-url="${esc(url)}">QR backup</button></div>
-        <div class="qr" id="qr-${k.id}"></div>`
-      : `<div class="small ${k.enrolled ? 'muted' : ''}" style="margin-top:6px">${k.enrolled ? 'Camera knows this one.' : 'Not taught yet.'} <a href="#" data-act="teach" data-id="${k.id}">${k.enrolled ? 'Re-teach' : 'Teach the camera'}</a></div>`}
-      <div class="row small" style="margin-top:6px"><a href="/k/${k.id}">Preview</a><a href="#" data-act="edit" data-id="${k.id}">Edit</a><a href="#" data-act="kphoto" data-id="${k.id}">${k.photo ? 'Change photo' : 'Add photo'}</a><a href="#" data-act="delkey" data-id="${k.id}">Remove</a></div>
-      ${k.replies.map(r => `<div class="reply"><b>${esc(r.name || 'Someone')}</b>: ${esc(r.text)}</div>`).join('')}
+const when = ms => ms ? new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+function statusLine(m) {
+  if (m.status === 'mine') return ['ok', 'On your shelf'];
+  if (m.status === 'mine-invited') return ['wait', 'On your shelf · invite sent, not claimed yet'];
+  if (m.status === 'invited') return ['wait', 'Gift · waiting to be claimed'];
+  if (m.status === 'unassigned') return ['wait', 'Gift · no one has it yet'];
+  if (m.active) return ['ok', `With ${m.holder.name} (${m.holder.email}) since ${when(m.claimed_at)}`];
+  return ['off', `With ${m.holder.name} · access removed`];
+}
+function actions(m) {
+  const a = [];
+  const link = (act, text) => `<a href="#" data-act="${act}" data-id="${m.id}">${text}</a>`;
+  if (m.invite_path) a.push(link('share', 'Share invite'), link('uninvite', 'Cancel invite'));
+  if (m.status === 'mine') a.push(link('invite', 'Give it to someone'));
+  if (m.status === 'unassigned') a.push(link('invite', 'Create invite'), link('keep', 'Put on my shelf'));
+  if (m.status === 'claimed' && m.active) a.push(link('revoke', 'Remove access'));
+  if (m.status === 'claimed' && !m.active) a.push(link('restore', 'Restore access'), link('takeback', 'Take it back'));
+  a.push(`<a href="/m/${m.id}">Preview</a>`, link('edit', 'Edit'), link('teach', m.enrolled ? 'Re-teach camera' : 'Teach camera'), link('delmem', 'Delete'));
+  return a.join('');
+}
+function renderMementos() {
+  $('#mems').innerHTML = trip.mementos.length ? trip.mementos.map(m => {
+    const [cls, text] = statusLine(m);
+    return `<div class="mem">
+      <div class="pic" style="${m.photo ? `background-image:url('${m.photo}')` : ''}"></div>
+      <div class="grow">
+        <b>${esc(m.label || 'Untitled')}</b>
+        <div class="status ${cls}">${esc(text)}</div>
+        ${m.message ? `<div class="small" style="margin-bottom:6px">“${esc(m.message)}”${m.from_name ? ` — ${esc(m.from_name)}` : ''}</div>` : ''}
+        <div class="acts">${actions(m)}</div>
+        ${m.replies.map(r => `<div class="reply"><b>${esc(r.name || 'Someone')}</b>: ${esc(r.text)}</div>`).join('')}
+      </div>
     </div>`;
   }).join('') : '<p class="muted small">No mementos yet.</p>';
 }
@@ -119,11 +142,10 @@ const save = async () => { await api(`/api/trips/${tripId}`, { method: 'PATCH', 
 $('#title').onchange = save; $('#subtitle').onchange = save;
 $('#refresh').onclick = async () => { $('#refresh').disabled = true; await api(`/api/trips/${tripId}/recap`, { method: 'POST' }); $('#refresh').disabled = false; load(); };
 $('#del').onclick = async () => {
-  if (!confirm('Delete this trip, its photos and its memento links? Tags already given out will stop working. This cannot be undone.')) return;
+  if (!confirm('Delete this trip, its photos and its mementos? Anyone you gave a memento to will lose access. This cannot be undone.')) return;
   await api(`/api/trips/${tripId}`, { method: 'DELETE' }); location.href = '/';
 };
 
-// Upload in small batches so a phone on a slow connection keeps moving.
 $('#files').onchange = async e => {
   const files = [...e.target.files]; e.target.value = '';
   if (!files.length) return;
@@ -134,7 +156,7 @@ $('#files').onchange = async e => {
     files.slice(i, i + 6).forEach(f => fd.append('photos', f));
     $('#upStatus').textContent = `Uploading ${Math.min(i + 6, files.length)} of ${files.length}…`;
     try { const r = await api(`/api/trips/${tripId}/photos`, { method: 'POST', body: fd }); done += r.added; failed += r.failed.length; }
-    catch (err) { failed += Math.min(6, files.length - i); }
+    catch { failed += Math.min(6, files.length - i); }
     $('#prog > div').style.width = `${Math.round(Math.min(i + 6, files.length) / files.length * 100)}%`;
   }
   $('#upStatus').textContent = `Added ${done} photos${failed ? `, ${failed} couldn't be read` : ''}. Building the recap…`;
@@ -144,97 +166,79 @@ $('#files').onchange = async e => {
   load();
 };
 
+async function sendInvite(path, label) {
+  const url = location.origin + path;
+  const how = await shareLink(url, `A memento for you: ${label || 'from our trip'}`);
+  if (how === 'copied') toast('Invite link copied. Send it to them.', 3500);
+}
+async function teach(mid, replace) {
+  const r = await teachObject({ title: 'Teach the camera this memento' });
+  if (!r) return false;
+  await api(`/api/mementos/${mid}/embeddings`, { method: 'POST', body: { vectors: r.vectors, replace } });
+  const m = trip.mementos.find(x => x.id === mid);
+  if (r.photo && !m?.photo) {
+    const fd = new FormData(); fd.append('photo', r.photo, 'memento.jpg');
+    await api(`/api/mementos/${mid}/photo`, { method: 'POST', body: fd }).catch(() => {});
+  }
+  return true;
+}
+
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   e.preventDefault();
-  const { act, id, url } = b.dataset;
-  if (act === 'safe') { await api(`/api/photos/${id}`, { method: 'PATCH', body: { guest_safe: b.dataset.v === '1' } }); load(); }
-  if (act === 'cover') { await api(`/api/trips/${tripId}`, { method: 'PATCH', body: { cover_photo: id } }); toast('Cover photo set'); }
-  if (act === 'del' && confirm('Delete this photo?')) { await api(`/api/photos/${id}`, { method: 'DELETE' }); load(); }
-  if (act === 'copy') { await navigator.clipboard.writeText(url); toast('Link copied'); }
-  if (act === 'qr') {
-    const q = qrcode(0, 'M'); q.addData(url); q.make();
-    b.closest('.key').querySelector('.qr').innerHTML = `<div style="margin-top:8px">${q.createSvgTag({ cellSize: 4, margin: 2 })}</div><div class="small muted">Print this on the gift card for phones that can't read NFC.</div>`;
-  }
-  if (act === 'edit') openGift(trip.keys.find(k => k.id === id));
-  if (act === 'delkey' && confirm('Remove this memento? Its tag or link will stop opening the trip.')) { await api(`/api/keys/${id}`, { method: 'DELETE' }); load(); }
-  if (act === 'teach') openObject(id);
-  if (act === 'kphoto') {
-    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
-    inp.onchange = async () => {
-      if (!inp.files[0]) return;
-      const fd = new FormData(); fd.append('photo', inp.files[0]);
-      try { await api(`/api/keys/${id}/photo`, { method: 'POST', body: fd }); toast('Photo saved'); load(); } catch (err) { toast(err.message); }
-    };
-    inp.click();
-  }
+  const { act, id } = b.dataset;
+  const m = trip.mementos.find(x => x.id === id);
+  try {
+    if (act === 'safe') { await api(`/api/photos/${id}`, { method: 'PATCH', body: { guest_safe: b.dataset.v === '1' } }); load(); }
+    if (act === 'cover') { await api(`/api/trips/${tripId}`, { method: 'PATCH', body: { cover_photo: id } }); toast('Cover photo set'); }
+    if (act === 'del' && confirm('Delete this photo?')) { await api(`/api/photos/${id}`, { method: 'DELETE' }); load(); }
+    if (act === 'share') await sendInvite(m.invite_path, m.label);
+    if (act === 'invite') {
+      if (m.status === 'mine' && !confirm('Give this memento to someone? Once they claim it, it moves from your shelf to theirs.')) return;
+      const { path } = await api(`/api/mementos/${id}/invite`, { method: 'POST' });
+      await load(); await sendInvite(path, m.label);
+    }
+    if (act === 'uninvite' && confirm('Cancel this invite? The link will stop working.')) { await api(`/api/mementos/${id}/invite`, { method: 'DELETE' }); load(); }
+    if (act === 'keep') { await api(`/api/mementos/${id}/reclaim`, { method: 'POST' }); load(); }
+    if (act === 'revoke' && confirm(`Remove ${m.holder.name}'s access? They'll keep the memento on their shelf but can no longer see this trip's photos. You can restore it later.`)) { await api(`/api/mementos/${id}/access`, { method: 'POST', body: { active: false } }); load(); }
+    if (act === 'restore') { await api(`/api/mementos/${id}/access`, { method: 'POST', body: { active: true } }); load(); }
+    if (act === 'takeback' && confirm(`Take this memento back from ${m.holder.name}? It leaves their shelf and returns to yours, so you can give it to someone else.`)) { await api(`/api/mementos/${id}/reclaim`, { method: 'POST' }); load(); }
+    if (act === 'edit') openMemento(m);
+    if (act === 'teach') { if (await teach(id, true)) { toast('Camera updated'); load(); } }
+    if (act === 'delmem' && confirm('Delete this memento? Whoever has it loses access to the photos. This cannot be undone.')) { await api(`/api/mementos/${id}`, { method: 'DELETE' }); load(); }
+  } catch (err) { toast(err.message); }
 });
 
-// ----- Gift tags -----
-function openGift(k) {
-  editingKey = k || null;
-  $('#giftHead').textContent = k ? 'Edit memento' : 'New gift tag';
-  $('#gLabel').value = k?.label || ''; $('#gFrom').value = k?.from_name || ''; $('#gMsg').value = k?.message || '';
-  $('#giftModal').classList.remove('hide');
+// ----- New memento: details, then teach the camera -----
+function openMemento(m) {
+  editing = m || null;
+  $('#memHead').textContent = m ? 'Edit memento' : 'New memento';
+  $('#mLabel').value = m?.label || ''; $('#mFrom').value = m?.from_name || ''; $('#mMsg').value = m?.message || '';
+  $('#whoBlock').classList.toggle('hide', !!m);
+  document.querySelector('input[name=who][value=me]').checked = true;
+  $('#giftFields').classList.toggle('hide', !m);
+  $('#mNext').textContent = m ? 'Save' : 'Next: teach the camera';
+  $('#memModal').classList.remove('hide');
 }
-$('#addGift').onclick = () => openGift(null);
-$('#gCancel').onclick = () => $('#giftModal').classList.add('hide');
-$('#gSave').onclick = async () => {
-  const body = { label: $('#gLabel').value, from_name: $('#gFrom').value, message: $('#gMsg').value };
-  if (editingKey) await api(`/api/keys/${editingKey.id}`, { method: 'PATCH', body });
-  else await api(`/api/trips/${tripId}/keys`, { method: 'POST', body: { ...body, type: 'nfc' } });
-  $('#giftModal').classList.add('hide'); load();
+document.querySelectorAll('input[name=who]').forEach(r => r.onchange = () => $('#giftFields').classList.toggle('hide', document.querySelector('input[name=who]:checked').value !== 'gift'));
+$('#addMem').onclick = () => openMemento(null);
+$('#mCancel').onclick = () => $('#memModal').classList.add('hide');
+$('#mNext').onclick = async () => {
+  const body = { label: $('#mLabel').value.trim(), from_name: $('#mFrom').value, message: $('#mMsg').value };
+  if (editing) { await api(`/api/mementos/${editing.id}`, { method: 'PATCH', body }); $('#memModal').classList.add('hide'); return load(); }
+  if (!body.label) return toast('Give it a name first.');
+  const gift = document.querySelector('input[name=who]:checked').value === 'gift';
+  $('#memModal').classList.add('hide');
+  const { id } = await api(`/api/trips/${tripId}/mementos`, { method: 'POST', body: { ...body, gift } });
+  trip.mementos.push({ id });
+  const taught = await teach(id, true);
+  await load();
+  if (!taught) toast('Saved. Teach the camera any time from the memento.', 3500);
+  const m = trip.mementos.find(x => x.id === id);
+  if (gift && m?.invite_path) { toast('Now send them the invite', 2500); await sendInvite(m.invite_path, m.label); }
 };
 
-// ----- Shelf souvenirs: teach the camera -----
-let stopCam = null, vision = null, teachId = null;
-async function openObject(existingId) {
-  teachId = existingId || null;
-  const k = trip.keys.find(x => x.id === teachId);
-  $('#oLabel').value = k?.label || '';
-  $('#oLabel').disabled = !!k;
-  $('#objModal').classList.remove('hide');
-  $('#oStart').disabled = true; $('#oProg').style.width = '0';
-  $('#oStatus').textContent = 'Loading the recognition model (about 25 MB, first time only)…';
-  try {
-    vision = vision || await import('/vision.js');
-    stopCam = await vision.startCamera($('#oVideo'));
-    await vision.loadModel(p => { $('#oStatus').textContent = `Loading the recognition model… ${p}%`; });
-    $('#oStatus').textContent = 'Ready. Fill the box with the souvenir and press Start.';
-    $('#oStart').disabled = false;
-  } catch (err) {
-    $('#oStatus').textContent = 'Could not start the camera or model: ' + err.message;
-  }
-}
-function closeObject() { stopCam?.(); stopCam = null; $('#objModal').classList.add('hide'); }
-$('#addObject').onclick = () => openObject(null);
-$('#oCancel').onclick = closeObject;
-$('#oStart').onclick = async () => {
-  $('#oStart').disabled = true;
-  const vectors = [], N = 14;
-  // Keep a clear frame of the souvenir as its photo on the shelf.
-  const snap = document.createElement('canvas');
-  vision.grabFrame($('#oVideo'), snap, 800, 0.85);
-  const snapBlob = await new Promise(r => snap.toBlob(r, 'image/jpeg', 0.85));
-  for (let i = 0; i < N; i++) {
-    $('#oStatus').textContent = `Capturing view ${i + 1} of ${N}… keep moving slowly around it.`;
-    vectors.push(await vision.embed(vision.grabFrame($('#oVideo'), $('#oCanvas'))));
-    $('#oProg').style.width = `${Math.round((i + 1) / N * 100)}%`;
-    await new Promise(r => setTimeout(r, 250));
-  }
-  try {
-    if (!teachId) teachId = (await api(`/api/trips/${tripId}/keys`, { method: 'POST', body: { type: 'object', label: $('#oLabel').value || 'Souvenir' } })).id;
-    await api(`/api/keys/${teachId}/embeddings`, { method: 'POST', body: { vectors } });
-    if (snapBlob && !trip.keys.find(k => k.id === teachId)?.photo) {
-      const fd = new FormData(); fd.append('photo', snapBlob, 'memento.jpg');
-      await api(`/api/keys/${teachId}/photo`, { method: 'POST', body: fd }).catch(() => {});
-    }
-    toast('Souvenir saved. Try it from Scan a souvenir.');
-    closeObject(); load();
-  } catch (err) { $('#oStatus').textContent = err.message; $('#oStart').disabled = false; }
-};
-
-load().catch(e => { toast(e.message); if (/Sign in/.test(e.message)) location.href = '/'; });
+load().catch(e => { toast(e.message); if (/Sign in/.test(e.message)) location.href = '/?next=' + encodeURIComponent(location.pathname); });
 </script>
 </body>
 </html>

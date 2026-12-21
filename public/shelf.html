@@ -20,6 +20,7 @@
   .selecting .item .check { display: grid; }
   .item.sel .check { background: var(--accent); }
   .item.sel .pic { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .item.off .pic { filter: grayscale(1); opacity: .55; }
   .groupbar { display: flex; gap: 14px; font-size: 14px; margin: -2px 0 6px; }
   .sheet { position: fixed; inset: 0; background: rgba(20,16,12,.55); z-index: 60; display: flex; align-items: flex-end; justify-content: center; }
   .sheet .body { background: var(--card); width: min(560px, 100%); border-radius: 18px 18px 0 0; padding: 18px 18px calc(18px + env(safe-area-inset-bottom)); max-height: 88dvh; overflow-y: auto; }
@@ -55,6 +56,7 @@
 
 <script type="module">
 import { $, api, esc, toast } from '/common.js';
+import { teachObject } from '/teach.js';
 let data = { mementos: [], groups: [] }, filter = 'all', selecting = false;
 const selected = new Set();
 
@@ -66,6 +68,8 @@ async function load() {
 
 const visible = () => filter === 'all' ? data.mementos : data.mementos.filter(m => m.groups.includes(filter));
 const year = ms => ms ? new Date(ms).getFullYear() : '';
+// Skip the year when the trip's name already says it ("Portugal 2027 · 2027").
+const yr = m => m.start && !String(m.trip).includes(String(year(m.start))) ? ` · ${year(m.start)}` : '';
 
 function render() {
   const list = visible();
@@ -82,7 +86,7 @@ function render() {
   $('#page').style.paddingBottom = selecting ? '120px' : '';
 
   if (!data.mementos.length) {
-    $('#shelf').innerHTML = `<div class="empty muted" style="grid-column:1/-1">Your shelf is empty. Open a trip and add a gift tag or a shelf souvenir.</div>`;
+    $('#shelf').innerHTML = `<div class="empty muted" style="grid-column:1/-1">Your shelf is empty. Open a trip and choose <b>Add a memento</b>, or claim one someone sent you.</div>`;
     return;
   }
   if (!list.length) {
@@ -91,12 +95,12 @@ function render() {
   }
   $('#shelf').innerHTML = list.map(m => {
     const img = m.photo || m.cover;
-    return `<div class="item ${selected.has(m.id) ? 'sel' : ''}" data-id="${m.id}">
+    return `<div class="item ${selected.has(m.id) ? 'sel' : ''} ${m.active ? '' : 'off'}" data-id="${m.id}">
       <div class="pic" style="${img ? `background-image:url('${img}')` : ''}">${img ? '' : '◇'}</div>
       <div class="ledge"></div>
       <div class="check">${selected.has(m.id) ? '✓' : ''}</div>
       <div class="name">${esc(m.label || 'Untitled')}</div>
-      <div class="sub">${esc(m.trip)}${m.start ? ` · ${year(m.start)}` : ''}</div>
+      <div class="sub">${m.active ? `${esc(m.trip)}${yr(m)}${m.from ? ` · from ${esc(m.from)}` : ''}` : 'Access removed'}</div>
     </div>`;
   }).join('');
 }
@@ -166,22 +170,31 @@ function openDetail(m) {
   openSheet(`
     <div class="hero" style="${img ? `background-image:url('${img}')` : ''}"></div>
     <h2>${esc(m.label || 'Untitled')}</h2>
-    <div class="muted small">${esc(m.trip)}${m.start ? ` · ${year(m.start)}` : ''} · ${m.type === 'nfc' ? 'Gift tag' : 'Shelf souvenir'}${m.from_name ? ` · from ${esc(m.from_name)}` : ''}</div>
+    <div class="muted small">${esc(m.trip)}${yr(m)}${m.from ? ` · from ${esc(m.from)}` : ''}</div>
+    ${m.active ? '' : '<p class="small" style="color:#a3401c">The owner has removed access to this trip\'s photos.</p>'}
     <div class="row" style="margin:14px 0">
-      <a class="btn primary" href="/k/${m.id}">Play trip</a>
-      <a class="btn" href="/trip/${m.trip_id}">Open trip</a>
-      <button data-photo>${m.photo ? 'Change photo' : 'Add photo'}</button>
+      ${m.active ? `<a class="btn primary" href="/m/${m.id}">Play trip</a>` : ''}
+      ${m.trip_id ? `<a class="btn" href="/trip/${m.trip_id}">Open trip</a>` : ''}
+      ${m.active ? `<button data-photo>${m.photo ? 'Change photo' : 'Add photo'}</button><button data-teach>${m.enrolled ? 'Teach camera here' : 'Teach camera'}</button>` : ''}
     </div>
     <h3>Groups</h3>
     ${data.groups.length ? data.groups.map(g => `<label class="opt" style="margin:0;color:var(--ink);font-size:15px"><input type="checkbox" data-g="${g.id}" ${m.groups.includes(g.id) ? 'checked' : ''}><span>${esc(g.name)}</span></label>`).join('') : '<p class="muted small">No groups yet.</p>'}
     <div class="opt" data-newg><b style="color:var(--accent)">+ New group</b></div>
     <p><button data-close>Done</button></p>`, async (e, close) => {
     if (e.target.closest('[data-photo]')) { pickPhoto(m.id, close); return; }
+    if (e.target.closest('[data-teach]')) {
+      close();
+      const r = await teachObject({ title: `Teach the camera: ${esc(m.label || 'memento')}`, intro: 'Do this where it lives in your home, so scanning recognizes it in your light. Fill the dashed box, press Start, then move slowly around it.' });
+      if (!r) return;
+      await api(`/api/mementos/${m.id}/embeddings`, { method: 'POST', body: { vectors: r.vectors } });
+      if (!m.photo && r.photo) { const fd = new FormData(); fd.append('photo', r.photo, 'memento.jpg'); await api(`/api/mementos/${m.id}/photo`, { method: 'POST', body: fd }).catch(() => {}); }
+      toast('Camera updated. Try it from Scan.'); load(); return;
+    }
     if (e.target.closest('[data-newg]')) { close(); await newGroup([m.id]); load(); return; }
   }, async (e) => {
     if (e.target.matches('input[data-g]')) {
       const ids = [...e.currentTarget.querySelectorAll('input[data-g]:checked')].map(i => i.dataset.g);
-      await api(`/api/keys/${m.id}/groups`, { method: 'PUT', body: { group_ids: ids } });
+      await api(`/api/mementos/${m.id}/groups`, { method: 'PUT', body: { group_ids: ids } });
       m.groups = ids; data = await api('/api/shelf'); render();
     }
   });
@@ -193,7 +206,7 @@ function pickPhoto(id, close) {
     const f = inp.files[0]; inp.value = '';
     if (!f) return;
     const fd = new FormData(); fd.append('photo', f);
-    try { await api(`/api/keys/${id}/photo`, { method: 'POST', body: fd }); toast('Photo saved'); close(); load(); }
+    try { await api(`/api/mementos/${id}/photo`, { method: 'POST', body: fd }); toast('Photo saved'); close(); load(); }
     catch (err) { toast(err.message); }
   };
   inp.click();
@@ -209,7 +222,7 @@ function openSheet(html, onClick, onChange) {
   document.body.appendChild(s);
 }
 
-load().catch(e => { toast(e.message); if (/Sign in/.test(e.message)) location.href = '/'; });
+load().catch(e => { toast(e.message); if (/Sign in/.test(e.message)) location.href = '/?next=/shelf'; });
 </script>
 </body>
 </html>

@@ -1,4 +1,7 @@
 // Memento — travel souvenirs as keys to the trip's photos.
+// Every person has an account. A memento is a physical object the camera has learned, linked to one trip.
+// The trip's owner can gift a memento by invite; whoever claims it can view that trip's guest-safe photos
+// until the owner removes their access.
 const express = require('express');
 const multer = require('multer');
 const sharp = require('sharp');
@@ -10,18 +13,22 @@ const path = require('path');
 
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-const OWNER_PASSWORD = process.env.OWNER_PASSWORD || 'changeme';
 const SESSION_SECRET = process.env.SESSION_SECRET || 'dev-secret-change-me';
 const CONTACT_EMAIL = process.env.CONTACT_EMAIL || 'memento@example.com';
+const BETA_CODE = (process.env.BETA_CODE || '').trim();   // if set, new accounts need it (or a gift invite)
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 const PHOTO_DIR = path.join(DATA_DIR, 'photos');
 fs.mkdirSync(PHOTO_DIR, { recursive: true });
-
-if (OWNER_PASSWORD === 'changeme') console.warn('WARNING: set OWNER_PASSWORD before deploying.');
+if (SESSION_SECRET === 'dev-secret-change-me') console.warn('WARNING: set SESSION_SECRET before deploying.');
 
 // ---------- Database ----------
 const db = new Database(path.join(DATA_DIR, 'memento.db'));
 db.pragma('journal_mode = WAL');
 db.exec(`
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, pass TEXT NOT NULL,
+  home TEXT, created_at INTEGER
+);
 CREATE TABLE IF NOT EXISTS trips (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, subtitle TEXT DEFAULT '',
   created_at INTEGER, recap TEXT DEFAULT '{}', cover_photo TEXT
@@ -42,8 +49,24 @@ CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS groups (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER);
 CREATE TABLE IF NOT EXISTS group_members (group_id TEXT NOT NULL, key_id TEXT NOT NULL, PRIMARY KEY (group_id, key_id));
 `);
-// Mementos can have their own photo (taken when the camera learns it, or uploaded).
-if (!db.prepare("SELECT 1 FROM pragma_table_info('keys') WHERE name='photo'").get()) db.exec('ALTER TABLE keys ADD COLUMN photo INTEGER DEFAULT 0');
+const addCol = (table, col, def) => {
+  if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name=?`).get(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+};
+addCol('trips', 'owner_id', 'TEXT');
+addCol('keys', 'photo', 'INTEGER DEFAULT 0');
+addCol('keys', 'owner_id', 'TEXT');        // who made it (the trip's owner)
+addCol('keys', 'holder_id', 'TEXT');       // whose shelf it is on; null while a gift waits to be claimed
+addCol('keys', 'active', 'INTEGER DEFAULT 1'); // the owner can remove and restore the holder's access
+addCol('keys', 'invite_token', 'TEXT');
+addCol('keys', 'claimed_at', 'INTEGER');
+addCol('replies', 'user_id', 'TEXT');
+addCol('groups', 'user_id', 'TEXT');
+// NFC gift tags are retired: every memento is now recognized by the camera in the app.
+for (const k of db.prepare("SELECT id FROM keys WHERE type='nfc'").all()) {
+  db.prepare('DELETE FROM replies WHERE key_id=?').run(k.id);
+  db.prepare('DELETE FROM group_members WHERE key_id=?').run(k.id);
+  db.prepare('DELETE FROM keys WHERE id=?').run(k.id);
+}
 
 const id = (n = 10) => {
   const abc = 'abcdefghijkmnpqrstuvwxyz23456789';
@@ -52,23 +75,42 @@ const id = (n = 10) => {
 const getSetting = k => { const r = db.prepare('SELECT v FROM settings WHERE k=?').get(k); return r ? JSON.parse(r.v) : null; };
 const setSetting = (k, v) => db.prepare('INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(k, JSON.stringify(v));
 
-// ---------- Auth (single owner for the prototype) ----------
+// ---------- Accounts and sessions ----------
 const sign = v => crypto.createHmac('sha256', SESSION_SECRET).update(v).digest('hex');
-function isOwner(req) {
-  const c = Object.fromEntries((req.headers.cookie || '').split(';').map(s => s.trim().split('=')).filter(p => p.length === 2));
-  if (!c.ks) return false;
-  const [exp, sig] = decodeURIComponent(c.ks).split('.');
-  if (!exp || !sig || Number(exp) < Date.now()) return false;
-  const good = sign('owner:' + exp);
-  return sig.length === good.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(good));
+const safeEq = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+function hashPassword(pw) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return `${salt}:${crypto.scryptSync(pw, salt, 64).toString('hex')}`;
 }
-const requireOwner = (req, res, next) => isOwner(req) ? next() : res.status(401).json({ error: 'Sign in first.' });
+function checkPassword(pw, stored) {
+  const [salt, hash] = String(stored).split(':');
+  if (!salt || !hash) return false;
+  return safeEq(crypto.scryptSync(pw, salt, 64).toString('hex'), hash);
+}
+function currentUser(req) {
+  if (req._user !== undefined) return req._user;
+  const c = Object.fromEntries((req.headers.cookie || '').split(';').map(s => s.trim().split('=')).filter(p => p.length === 2));
+  req._user = null;
+  if (c.ms) {
+    const [uid, exp, sig] = decodeURIComponent(c.ms).split('.');
+    if (uid && exp && Number(exp) > Date.now() && safeEq(sig, sign(`session:${uid}:${exp}`))) {
+      req._user = db.prepare('SELECT id, email, name, home, created_at FROM users WHERE id=?').get(uid) || null;
+    }
+  }
+  return req._user;
+}
+const requireUser = (req, res, next) => currentUser(req) ? next() : res.status(401).json({ error: 'Sign in first.' });
+const isAdmin = u => !!u && (ADMIN_EMAIL ? u.email === ADMIN_EMAIL : db.prepare('SELECT id FROM users ORDER BY created_at LIMIT 1').get()?.id === u.id);
+function startSession(req, res, uid) {
+  const exp = String(Date.now() + 30 * 864e5);
+  const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `ms=${encodeURIComponent(`${uid}.${exp}.${sign(`session:${uid}:${exp}`)}`)}; HttpOnly; Path=/; Max-Age=${30 * 86400}; SameSite=Lax${secure}`);
+}
 
 // ---------- App ----------
 const app = express();
-app.set('trust proxy', 1); // Render sits in front of the app; use the visitor's real IP for rate limits
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '5mb' }));
-// Don't tell other sites (map tiles, fonts, CDNs) which page a visitor came from: that page address is a private gift link.
 app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -79,8 +121,8 @@ app.use((req, res, next) => {
   next();
 });
 app.get('/robots.txt', (req, res) => res.type('text/plain').send('User-agent: *\nDisallow: /\n'));
+const upload = multer({ dest: path.join(DATA_DIR, 'tmp'), limits: { fileSize: 40 * 1024 * 1024, files: 60 } });
 
-// Simple in-memory rate limits (one server instance).
 const hits = new Map();
 function limited(bucket, key, max, windowMs) {
   const k = bucket + ':' + key, now = Date.now();
@@ -89,75 +131,138 @@ function limited(bucket, key, max, windowMs) {
   return arr.length > max;
 }
 setInterval(() => { const now = Date.now(); for (const [k, a] of hits) if (!a.length || now - a[a.length - 1] > 3600e3) hits.delete(k); }, 600e3).unref();
-const upload = multer({ dest: path.join(DATA_DIR, 'tmp'), limits: { fileSize: 40 * 1024 * 1024, files: 60 } });
 
-app.post('/api/login', (req, res) => {
-  if (limited('login', req.ip, 8, 15 * 60e3)) return res.status(429).json({ error: 'Too many attempts. Try again in 15 minutes.' });
-  const pw = String(req.body.password || '');
-  const ok = pw.length === OWNER_PASSWORD.length && crypto.timingSafeEqual(Buffer.from(pw), Buffer.from(OWNER_PASSWORD));
-  if (!ok) return res.status(401).json({ error: 'Wrong password.' });
-  const exp = String(Date.now() + 30 * 864e5);
-  const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
-  res.setHeader('Set-Cookie', `ks=${encodeURIComponent(exp + '.' + sign('owner:' + exp))}; HttpOnly; Path=/; Max-Age=${30 * 86400}; SameSite=Lax${secure}`);
+const cleanEmail = e => String(e || '').trim().toLowerCase().slice(0, 200);
+app.post('/api/signup', (req, res) => {
+  if (limited('signup', req.ip, 10, 3600e3)) return res.status(429).json({ error: 'Too many sign-ups from here. Try later.' });
+  const email = cleanEmail(req.body.email), name = String(req.body.name || '').trim().slice(0, 60), pw = String(req.body.password || '');
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: 'Enter a valid email.' });
+  if (!name) return res.status(400).json({ error: 'Enter your name.' });
+  if (pw.length < 10) return res.status(400).json({ error: 'Use a password of at least 10 characters.' });
+  const invite = req.body.invite ? db.prepare('SELECT id FROM keys WHERE invite_token=?').get(String(req.body.invite)) : null;
+  if (BETA_CODE && !invite && !safeEq(String(req.body.code || '').trim(), BETA_CODE)) return res.status(403).json({ error: 'Memento is invite-only right now. Enter your invite code.' });
+  if (db.prepare('SELECT 1 FROM users WHERE email=?').get(email)) return res.status(409).json({ error: 'That email already has an account. Sign in instead.' });
+  const first = !db.prepare('SELECT 1 FROM users LIMIT 1').get();
+  const uid = id(12);
+  db.prepare('INSERT INTO users(id,email,name,pass,created_at) VALUES(?,?,?,?,?)').run(uid, email, name, hashPassword(pw), Date.now());
+  if (first) adoptLegacyData(uid);
+  startSession(req, res, uid);
   res.json({ ok: true });
 });
-app.post('/api/logout', (req, res) => { res.setHeader('Set-Cookie', 'ks=; Path=/; Max-Age=0'); res.json({ ok: true }); });
-app.get('/api/me', (req, res) => res.json({ owner: isOwner(req), home: getSetting('home') }));
+// Data made before accounts existed belongs to the first account created.
+function adoptLegacyData(uid) {
+  db.prepare('UPDATE trips SET owner_id=? WHERE owner_id IS NULL').run(uid);
+  db.prepare('UPDATE keys SET owner_id=? WHERE owner_id IS NULL').run(uid);
+  db.prepare('UPDATE keys SET holder_id=? WHERE holder_id IS NULL AND invite_token IS NULL').run(uid);
+  db.prepare('UPDATE groups SET user_id=? WHERE user_id IS NULL').run(uid);
+  const home = getSetting('home');
+  if (home) db.prepare('UPDATE users SET home=? WHERE id=?').run(JSON.stringify(home), uid);
+}
+app.post('/api/login', (req, res) => {
+  if (limited('login', req.ip, 10, 15 * 60e3)) return res.status(429).json({ error: 'Too many attempts. Try again in 15 minutes.' });
+  const u = db.prepare('SELECT id, pass FROM users WHERE email=?').get(cleanEmail(req.body.email));
+  if (!u || !checkPassword(String(req.body.password || ''), u.pass)) return res.status(401).json({ error: 'Wrong email or password.' });
+  startSession(req, res, u.id);
+  res.json({ ok: true });
+});
+app.post('/api/logout', (req, res) => { res.setHeader('Set-Cookie', 'ms=; Path=/; Max-Age=0'); res.json({ ok: true }); });
+app.get('/api/me', (req, res) => {
+  const u = currentUser(req);
+  res.json({ user: u && { id: u.id, name: u.name, email: u.email }, home: u?.home ? JSON.parse(u.home) : null, admin: isAdmin(u), beta: !!BETA_CODE });
+});
+app.put('/api/home', requireUser, (req, res) => {
+  const lat = Number(req.body.lat), lng = Number(req.body.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return res.status(400).json({ error: 'No location.' });
+  const home = { lat: Math.round(lat * 1e4) / 1e4, lng: Math.round(lng * 1e4) / 1e4, set_at: Date.now() };
+  db.prepare('UPDATE users SET home=? WHERE id=?').run(JSON.stringify(home), currentUser(req).id);
+  res.json({ ok: true });
+});
 
-// ----- Trips -----
+// ---------- Access rules ----------
+const myTrip = (req, tripId) => db.prepare('SELECT * FROM trips WHERE id=? AND owner_id=?').get(tripId, currentUser(req).id);
+// 'owner' sees every photo; 'holder' (an active memento of this trip on their shelf) sees guest-safe photos.
+function tripAccess(user, tripId) {
+  if (!user) return null;
+  if (db.prepare('SELECT 1 FROM trips WHERE id=? AND owner_id=?').get(tripId, user.id)) return 'owner';
+  if (db.prepare('SELECT 1 FROM keys WHERE trip_id=? AND holder_id=? AND active=1').get(tripId, user.id)) return 'holder';
+  return null;
+}
+const mementoRow = mid => db.prepare('SELECT k.*, t.owner_id AS trip_owner FROM keys k JOIN trips t ON t.id=k.trip_id WHERE k.id=?').get(mid);
+
+// ---------- Trips (owner only) ----------
 const tripPhotos = (tripId, guestOnly) => db.prepare(
   `SELECT id, taken_at, lat, lng, width, height, guest_safe FROM photos WHERE trip_id=? ${guestOnly ? 'AND guest_safe=1' : ''} ORDER BY COALESCE(taken_at, created_at), created_at`
 ).all(tripId);
 const tripOut = t => t && { ...t, recap: JSON.parse(t.recap || '{}') };
+const firstPhoto = tripId => db.prepare('SELECT id FROM photos WHERE trip_id=? AND guest_safe=1 ORDER BY taken_at LIMIT 1').get(tripId)?.id || null;
 
-app.get('/api/trips', requireOwner, (req, res) => {
-  const trips = db.prepare('SELECT * FROM trips ORDER BY created_at DESC').all().map(tripOut);
+app.get('/api/trips', requireUser, (req, res) => {
+  const trips = db.prepare('SELECT * FROM trips WHERE owner_id=? ORDER BY created_at DESC').all(currentUser(req).id).map(tripOut);
   for (const t of trips) {
     t.photo_count = db.prepare('SELECT COUNT(*) n FROM photos WHERE trip_id=?').get(t.id).n;
-    t.key_count = db.prepare('SELECT COUNT(*) n FROM keys WHERE trip_id=?').get(t.id).n;
-    if (!t.cover_photo) t.cover_photo = db.prepare('SELECT id FROM photos WHERE trip_id=? AND guest_safe=1 ORDER BY taken_at LIMIT 1').get(t.id)?.id || null;
+    t.memento_count = db.prepare('SELECT COUNT(*) n FROM keys WHERE trip_id=?').get(t.id).n;
+    if (!t.cover_photo) t.cover_photo = firstPhoto(t.id);
   }
   res.json(trips);
 });
-app.post('/api/trips', requireOwner, (req, res) => {
+app.post('/api/trips', requireUser, (req, res) => {
   const title = String(req.body.title || '').trim().slice(0, 120);
   if (!title) return res.status(400).json({ error: 'Give the trip a name.' });
   const tid = id();
-  db.prepare('INSERT INTO trips(id,title,subtitle,created_at) VALUES(?,?,?,?)').run(tid, title, String(req.body.subtitle || '').slice(0, 200), Date.now());
+  db.prepare('INSERT INTO trips(id,title,subtitle,created_at,owner_id) VALUES(?,?,?,?,?)').run(tid, title, String(req.body.subtitle || '').slice(0, 200), Date.now(), currentUser(req).id);
   res.json({ id: tid });
 });
-app.get('/api/trips/:id', requireOwner, (req, res) => {
-  const t = tripOut(db.prepare('SELECT * FROM trips WHERE id=?').get(req.params.id));
+app.get('/api/trips/:id', requireUser, (req, res) => {
+  const t = tripOut(myTrip(req, req.params.id));
   if (!t) return res.status(404).json({ error: 'Not found' });
   t.photos = tripPhotos(t.id, false);
-  t.keys = db.prepare('SELECT id,type,label,from_name,message,created_at,photo, embeddings IS NOT NULL AS enrolled FROM keys WHERE trip_id=? ORDER BY created_at').all(t.id);
-  for (const k of t.keys) k.replies = db.prepare('SELECT name,text,created_at FROM replies WHERE key_id=? ORDER BY created_at DESC').all(k.id);
+  t.mementos = db.prepare(`SELECT k.id, k.label, k.from_name, k.message, k.photo, k.active, k.invite_token, k.claimed_at, k.created_at,
+      k.holder_id, k.embeddings IS NOT NULL AS enrolled, u.name AS holder_name, u.email AS holder_email
+    FROM keys k LEFT JOIN users u ON u.id=k.holder_id WHERE k.trip_id=? ORDER BY k.created_at`).all(t.id).map(m => ({
+    id: m.id, label: m.label, from_name: m.from_name, message: m.message, enrolled: !!m.enrolled, active: !!m.active,
+    photo: m.photo ? `/memento/m_${m.id}.jpg?v=${m.photo}` : null,
+    status: m.holder_id === currentUser(req).id ? (m.invite_token ? 'mine-invited' : 'mine') : m.holder_id ? 'claimed' : m.invite_token ? 'invited' : 'unassigned',
+    holder: m.holder_id && m.holder_id !== currentUser(req).id ? { name: m.holder_name, email: m.holder_email } : null,
+    invite_path: m.invite_token ? `/claim/${m.invite_token}` : null, claimed_at: m.claimed_at,
+    replies: db.prepare('SELECT name, text, created_at FROM replies WHERE key_id=? ORDER BY created_at DESC').all(m.id)
+  }));
   res.json(t);
 });
-app.patch('/api/trips/:id', requireOwner, (req, res) => {
-  const t = db.prepare('SELECT * FROM trips WHERE id=?').get(req.params.id);
+app.patch('/api/trips/:id', requireUser, (req, res) => {
+  const t = myTrip(req, req.params.id);
   if (!t) return res.status(404).json({ error: 'Not found' });
   const title = req.body.title !== undefined ? String(req.body.title).slice(0, 120) : t.title;
   const subtitle = req.body.subtitle !== undefined ? String(req.body.subtitle).slice(0, 200) : t.subtitle;
-  const cover = req.body.cover_photo !== undefined ? req.body.cover_photo : t.cover_photo;
+  let cover = t.cover_photo;
+  if (req.body.cover_photo !== undefined && db.prepare('SELECT 1 FROM photos WHERE id=? AND trip_id=?').get(req.body.cover_photo, t.id)) cover = req.body.cover_photo;
   db.prepare('UPDATE trips SET title=?, subtitle=?, cover_photo=? WHERE id=?').run(title, subtitle, cover, t.id);
   res.json({ ok: true });
 });
-app.delete('/api/trips/:id', requireOwner, (req, res) => {
-  for (const p of db.prepare('SELECT id FROM photos WHERE trip_id=?').all(req.params.id)) removePhotoFiles(p.id);
-  for (const k of db.prepare('SELECT id FROM keys WHERE trip_id=?').all(req.params.id)) removeKey(k.id);
-  db.prepare('DELETE FROM photos WHERE trip_id=?').run(req.params.id);
-  db.prepare('DELETE FROM trips WHERE id=?').run(req.params.id);
-  res.json({ ok: true });
-});
-
-// ----- Photos -----
+function removeMemento(mid) {
+  db.prepare('DELETE FROM replies WHERE key_id=?').run(mid);
+  db.prepare('DELETE FROM group_members WHERE key_id=?').run(mid);
+  db.prepare('DELETE FROM keys WHERE id=?').run(mid);
+  fs.rm(path.join(PHOTO_DIR, `m_${mid}.jpg`), { force: true }, () => {});
+}
 function removePhotoFiles(pid) {
   for (const s of ['', '_t']) fs.rm(path.join(PHOTO_DIR, `${pid}${s}.jpg`), { force: true }, () => {});
 }
-app.post('/api/trips/:id/photos', requireOwner, upload.array('photos', 60), async (req, res) => {
-  const t = db.prepare('SELECT id FROM trips WHERE id=?').get(req.params.id);
-  if (!t) return res.status(404).json({ error: 'Not found' });
+function removeTrip(tid) {
+  for (const p of db.prepare('SELECT id FROM photos WHERE trip_id=?').all(tid)) removePhotoFiles(p.id);
+  for (const k of db.prepare('SELECT id FROM keys WHERE trip_id=?').all(tid)) removeMemento(k.id);
+  db.prepare('DELETE FROM photos WHERE trip_id=?').run(tid);
+  db.prepare('DELETE FROM trips WHERE id=?').run(tid);
+}
+app.delete('/api/trips/:id', requireUser, (req, res) => {
+  if (!myTrip(req, req.params.id)) return res.status(404).json({ error: 'Not found' });
+  removeTrip(req.params.id);
+  res.json({ ok: true });
+});
+
+// ---------- Photos ----------
+app.post('/api/trips/:id/photos', requireUser, upload.array('photos', 60), async (req, res) => {
+  const t = myTrip(req, req.params.id);
+  if (!t) { for (const f of req.files || []) fs.rm(f.path, { force: true }, () => {}); return res.status(404).json({ error: 'Not found' }); }
   const added = [], failed = [];
   for (const f of req.files || []) {
     try {
@@ -165,6 +270,7 @@ app.post('/api/trips/:id/photos', requireOwner, upload.array('photos', 60), asyn
       try { meta = (await exifr.parse(f.path, { tiff: true, exif: true, gps: true, xmp: false, icc: false, iptc: false })) || {}; } catch {}
       const pid = id(12);
       const img = sharp(f.path, { failOn: 'none' }).rotate();
+      // Re-encoding strips GPS and camera details from the files people download.
       const info = await img.clone().resize(2000, 2000, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82, mozjpeg: true }).toFile(path.join(PHOTO_DIR, pid + '.jpg'));
       await img.clone().resize(480, 480, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toFile(path.join(PHOTO_DIR, pid + '_t.jpg'));
       const when = meta.DateTimeOriginal || meta.CreateDate;
@@ -173,49 +279,40 @@ app.post('/api/trips/:id/photos', requireOwner, upload.array('photos', 60), asyn
       db.prepare('INSERT INTO photos(id,trip_id,taken_at,lat,lng,width,height,guest_safe,created_at) VALUES(?,?,?,?,?,?,?,1,?)')
         .run(pid, t.id, when instanceof Date && !isNaN(when) ? when.getTime() : null, lat, lng, info.width, info.height, Date.now());
       added.push(pid);
-    } catch (e) {
-      failed.push(f.originalname);
-    } finally {
-      fs.rm(f.path, { force: true }, () => {});
-    }
+    } catch { failed.push(f.originalname); }
+    finally { fs.rm(f.path, { force: true }, () => {}); }
   }
   refreshRecap(t.id).catch(e => console.error('recap', e.message));
   res.json({ added: added.length, failed });
 });
-app.patch('/api/photos/:id', requireOwner, (req, res) => {
-  db.prepare('UPDATE photos SET guest_safe=? WHERE id=?').run(req.body.guest_safe ? 1 : 0, req.params.id);
-  const p = db.prepare('SELECT trip_id FROM photos WHERE id=?').get(req.params.id);
-  if (p) refreshRecap(p.trip_id).catch(() => {}); // hidden photos must not shape the guest map or place names
+const myPhoto = (req, pid) => db.prepare('SELECT p.* FROM photos p JOIN trips t ON t.id=p.trip_id WHERE p.id=? AND t.owner_id=?').get(pid, currentUser(req).id);
+app.patch('/api/photos/:id', requireUser, (req, res) => {
+  const p = myPhoto(req, req.params.id);
+  if (!p) return res.status(404).json({ error: 'Not found' });
+  db.prepare('UPDATE photos SET guest_safe=? WHERE id=?').run(req.body.guest_safe ? 1 : 0, p.id);
+  refreshRecap(p.trip_id).catch(() => {}); // hidden photos must not shape the map or place names others see
   res.json({ ok: true });
 });
-app.delete('/api/photos/:id', requireOwner, (req, res) => {
-  const p = db.prepare('SELECT trip_id FROM photos WHERE id=?').get(req.params.id);
-  db.prepare('DELETE FROM photos WHERE id=?').run(req.params.id);
-  removePhotoFiles(req.params.id);
-  if (p) refreshRecap(p.trip_id).catch(() => {});
+app.delete('/api/photos/:id', requireUser, (req, res) => {
+  const p = myPhoto(req, req.params.id);
+  if (!p) return res.status(404).json({ error: 'Not found' });
+  db.prepare('DELETE FROM photos WHERE id=?').run(p.id);
+  removePhotoFiles(p.id);
+  refreshRecap(p.trip_id).catch(() => {});
   res.json({ ok: true });
 });
-// Photos are served to the signed-in owner, or to a guest holding a live memento link for that trip.
-// Guest URLs are signed per memento, so removing a memento cuts off every photo address it handed out.
-const mediaSig = (keyId, photoId) => sign(`media:${keyId}:${photoId}`).slice(0, 24);
-const guestMediaUrl = (keyId, photoId, thumb) => `/media/${photoId}${thumb ? '_t' : ''}.jpg?k=${keyId}&s=${mediaSig(keyId, photoId)}`;
+// Photos load only for a signed-in person allowed to see that trip.
 app.get('/media/:file', (req, res) => {
   const m = /^([a-z0-9]{12})(_t)?\.jpg$/.exec(req.params.file);
   if (!m) return res.sendStatus(404);
   const p = db.prepare('SELECT trip_id, guest_safe FROM photos WHERE id=?').get(m[1]);
-  if (!p) return res.sendStatus(404);
-  let ok = isOwner(req);
-  if (!ok && p.guest_safe && typeof req.query.k === 'string' && typeof req.query.s === 'string') {
-    const k = db.prepare('SELECT trip_id FROM keys WHERE id=?').get(req.query.k);
-    const good = mediaSig(req.query.k, m[1]);
-    ok = !!k && k.trip_id === p.trip_id && req.query.s.length === good.length && crypto.timingSafeEqual(Buffer.from(req.query.s), Buffer.from(good));
-  }
-  if (!ok) return res.sendStatus(404);
-  res.setHeader('Cache-Control', 'private, max-age=86400');
+  const access = p && tripAccess(currentUser(req), p.trip_id);
+  if (!access || (access === 'holder' && !p.guest_safe)) return res.sendStatus(404);
+  res.setHeader('Cache-Control', 'private, max-age=3600');
   res.sendFile(path.join(PHOTO_DIR, req.params.file));
 });
 
-// ----- Trip recap: dates, distance, places (from photo metadata) -----
+// ---------- Trip recap: dates, distance, places ----------
 const R = 6371;
 const hav = (a, b) => {
   const r = x => x * Math.PI / 180, dLat = r(b.lat - a.lat), dLng = r(b.lng - a.lng);
@@ -232,7 +329,7 @@ async function placeName(lat, lng) {
   lastGeo = Date.now();
   try {
     const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10&lat=${lat}&lon=${lng}`,
-      { headers: { 'User-Agent': `Memento/0.1 (${CONTACT_EMAIL})`, 'Accept-Language': 'en' } });
+      { headers: { 'User-Agent': `Memento/0.1 (${CONTACT_EMAIL})`, 'Accept-Language': 'en' }, signal: AbortSignal.timeout(8000) });
     const j = await r.json();
     const a = j.address || {};
     const out = { city: a.city || a.town || a.village || a.municipality || a.county || a.state || null, country: a.country || null };
@@ -246,7 +343,6 @@ async function refreshRecap(tripId) {
   const pts = photos.filter(p => p.lat != null && p.lng != null).sort((a, b) => (a.taken_at || 0) - (b.taken_at || 0));
   let km = 0;
   for (let i = 1; i < pts.length; i++) { const d = hav(pts[i - 1], pts[i]); if (d > 0.3) km += d; }
-  // Group points into ~25 km clusters in time order, so each place is looked up once.
   const stops = [];
   for (const p of pts) {
     const near = stops.find(s => hav(s, p) < 25);
@@ -269,176 +365,245 @@ async function refreshRecap(tripId) {
   db.prepare('UPDATE trips SET recap=? WHERE id=?').run(JSON.stringify(recap), tripId);
   return recap;
 }
-app.post('/api/trips/:id/recap', requireOwner, async (req, res) => res.json(await refreshRecap(req.params.id)));
-
-// ----- Keys: NFC gifts and recognized objects -----
-app.post('/api/trips/:id/keys', requireOwner, (req, res) => {
-  const type = req.body.type === 'object' ? 'object' : 'nfc';
-  const kid = id(12); // the link on a tag is the key to the trip, so make it unguessable
-  db.prepare('INSERT INTO keys(id,trip_id,type,label,from_name,message,created_at) VALUES(?,?,?,?,?,?,?)')
-    .run(kid, req.params.id, type, String(req.body.label || '').slice(0, 80), String(req.body.from_name || '').slice(0, 80), String(req.body.message || '').slice(0, 1000), Date.now());
-  res.json({ id: kid });
+app.post('/api/trips/:id/recap', requireUser, async (req, res) => {
+  if (!myTrip(req, req.params.id)) return res.status(404).json({ error: 'Not found' });
+  res.json(await refreshRecap(req.params.id));
 });
-app.patch('/api/keys/:id', requireOwner, (req, res) => {
-  const k = db.prepare('SELECT * FROM keys WHERE id=?').get(req.params.id);
-  if (!k) return res.status(404).json({ error: 'Not found' });
-  const v = f => req.body[f] !== undefined ? String(req.body[f]).slice(0, f === 'message' ? 1000 : 80) : k[f];
-  db.prepare('UPDATE keys SET label=?, from_name=?, message=? WHERE id=?').run(v('label'), v('from_name'), v('message'), k.id);
+
+// ---------- Mementos ----------
+// The trip owner creates a memento by teaching the camera an object. It goes on their own shelf,
+// or (gift) waits for someone to claim it with an invite link.
+app.post('/api/trips/:id/mementos', requireUser, (req, res) => {
+  const t = myTrip(req, req.params.id);
+  if (!t) return res.status(404).json({ error: 'Not found' });
+  const me = currentUser(req).id, mid = id(12), gift = !!req.body.gift;
+  db.prepare(`INSERT INTO keys(id,trip_id,type,label,from_name,message,created_at,owner_id,holder_id,active,invite_token)
+              VALUES(?,?,?,?,?,?,?,?,?,1,?)`)
+    .run(mid, t.id, 'object', String(req.body.label || '').slice(0, 80), String(req.body.from_name || '').slice(0, 80),
+      String(req.body.message || '').slice(0, 1000), Date.now(), me, gift ? null : me, gift ? id(24) : null);
+  res.json({ id: mid });
+});
+// The trip owner manages every memento of their trips.
+const ownedMemento = (req, mid) => { const m = mementoRow(mid); return m && m.trip_owner === currentUser(req).id ? m : null; };
+// The trip owner or the current holder can add the object's photo and teach the camera more views.
+const touchableMemento = (req, mid) => { const m = mementoRow(mid), u = currentUser(req).id; return m && (m.trip_owner === u || (m.holder_id === u && m.active)) ? m : null; };
+
+app.patch('/api/mementos/:id', requireUser, (req, res) => {
+  const m = ownedMemento(req, req.params.id);
+  if (!m) return res.status(404).json({ error: 'Not found' });
+  const v = f => req.body[f] !== undefined ? String(req.body[f]).slice(0, f === 'message' ? 1000 : 80) : m[f];
+  db.prepare('UPDATE keys SET label=?, from_name=?, message=? WHERE id=?').run(v('label'), v('from_name'), v('message'), m.id);
   res.json({ ok: true });
 });
-function removeKey(kid) {
-  db.prepare('DELETE FROM replies WHERE key_id=?').run(kid);
-  db.prepare('DELETE FROM group_members WHERE key_id=?').run(kid);
-  db.prepare('DELETE FROM keys WHERE id=?').run(kid);
-  fs.rm(path.join(PHOTO_DIR, `m_${kid}.jpg`), { force: true }, () => {});
-}
-app.delete('/api/keys/:id', requireOwner, (req, res) => { removeKey(req.params.id); res.json({ ok: true }); });
-
-// Photo of the memento itself, shown on the shelf.
-app.post('/api/keys/:id/photo', requireOwner, upload.single('photo'), async (req, res) => {
-  const k = db.prepare('SELECT id FROM keys WHERE id=?').get(req.params.id);
-  if (!k || !req.file) { if (req.file) fs.rm(req.file.path, { force: true }, () => {}); return res.status(400).json({ error: 'No photo.' }); }
+app.delete('/api/mementos/:id', requireUser, (req, res) => {
+  if (!ownedMemento(req, req.params.id)) return res.status(404).json({ error: 'Not found' });
+  removeMemento(req.params.id);
+  res.json({ ok: true });
+});
+// Invite someone to claim it. A new invite replaces any old link.
+app.post('/api/mementos/:id/invite', requireUser, (req, res) => {
+  const m = ownedMemento(req, req.params.id);
+  if (!m) return res.status(404).json({ error: 'Not found' });
+  if (m.holder_id && m.holder_id !== currentUser(req).id) return res.status(400).json({ error: 'Someone already has this memento. Remove their access first.' });
+  const token = id(24);
+  db.prepare('UPDATE keys SET invite_token=?, active=1 WHERE id=?').run(token, m.id);
+  res.json({ path: `/claim/${token}` });
+});
+app.delete('/api/mementos/:id/invite', requireUser, (req, res) => {
+  const m = ownedMemento(req, req.params.id);
+  if (!m) return res.status(404).json({ error: 'Not found' });
+  db.prepare('UPDATE keys SET invite_token=NULL WHERE id=?').run(m.id);
+  res.json({ ok: true });
+});
+// Remove or restore the holder's access to the photos. Removing also cancels any open invite.
+app.post('/api/mementos/:id/access', requireUser, (req, res) => {
+  const m = ownedMemento(req, req.params.id);
+  if (!m) return res.status(404).json({ error: 'Not found' });
+  if (req.body.active) db.prepare('UPDATE keys SET active=1 WHERE id=?').run(m.id);
+  else db.prepare('UPDATE keys SET active=0, invite_token=NULL WHERE id=?').run(m.id);
+  res.json({ ok: true });
+});
+// Take it back entirely: off their shelf, back to unassigned, so it can be re-gifted.
+app.post('/api/mementos/:id/reclaim', requireUser, (req, res) => {
+  const m = ownedMemento(req, req.params.id);
+  if (!m) return res.status(404).json({ error: 'Not found' });
+  db.prepare('DELETE FROM group_members WHERE key_id=?').run(m.id);
+  db.prepare('UPDATE keys SET holder_id=?, active=1, invite_token=NULL, claimed_at=NULL WHERE id=?').run(currentUser(req).id, m.id);
+  res.json({ ok: true });
+});
+app.post('/api/mementos/:id/embeddings', requireUser, (req, res) => {
+  const m = touchableMemento(req, req.params.id);
+  if (!m) return res.status(404).json({ error: 'Not found' });
+  const vecs = Array.isArray(req.body.vectors) ? req.body.vectors.filter(v => Array.isArray(v) && v.length >= 64 && v.length <= 2048).slice(0, 40) : [];
+  if (!vecs.length) return res.status(400).json({ error: 'No images captured.' });
+  const round = v => v.map(x => Math.round(x * 1e4) / 1e4);
+  // Re-teaching adds views (for example, in the recipient's own lighting), keeping the newest 40.
+  const prior = req.body.replace ? [] : JSON.parse(m.embeddings || '[]');
+  db.prepare('UPDATE keys SET embeddings=? WHERE id=?').run(JSON.stringify([...prior, ...vecs.map(round)].slice(-40)), m.id);
+  res.json({ ok: true });
+});
+app.post('/api/mementos/:id/photo', requireUser, upload.single('photo'), async (req, res) => {
+  const m = touchableMemento(req, req.params.id);
+  if (!m || !req.file) { if (req.file) fs.rm(req.file.path, { force: true }, () => {}); return res.status(400).json({ error: 'No photo.' }); }
   try {
-    await sharp(req.file.path, { failOn: 'none' }).rotate().resize(800, 800, { fit: 'cover' }).jpeg({ quality: 80 }).toFile(path.join(PHOTO_DIR, `m_${k.id}.jpg`));
-    db.prepare('UPDATE keys SET photo=? WHERE id=?').run(Date.now(), k.id);
+    await sharp(req.file.path, { failOn: 'none' }).rotate().resize(800, 800, { fit: 'cover' }).jpeg({ quality: 80 }).toFile(path.join(PHOTO_DIR, `m_${m.id}.jpg`));
+    db.prepare('UPDATE keys SET photo=? WHERE id=?').run(Date.now(), m.id);
     res.json({ ok: true });
   } catch { res.status(400).json({ error: "Couldn't read that photo." }); }
   finally { fs.rm(req.file.path, { force: true }, () => {}); }
 });
+// The object's own picture: for the trip owner, the holder, or someone looking at a live invite for it.
 app.get('/memento/:file', (req, res) => {
-  const m = /^m_([a-z0-9]{8,12})\.jpg$/.exec(req.params.file);
-  if (!m) return res.sendStatus(404);
-  res.setHeader('Cache-Control', 'public, max-age=86400');
+  const mm = /^m_([a-z0-9]{8,12})\.jpg$/.exec(req.params.file);
+  if (!mm) return res.sendStatus(404);
+  const m = mementoRow(mm[1]), u = currentUser(req);
+  const ok = m && ((u && (m.trip_owner === u.id || m.holder_id === u.id)) || (m.invite_token && safeEq(String(req.query.t || ''), m.invite_token)));
+  if (!ok) return res.sendStatus(404);
+  res.setHeader('Cache-Control', 'private, max-age=86400');
   res.sendFile(path.join(PHOTO_DIR, req.params.file), err => err && !res.headersSent && res.sendStatus(404));
 });
 
-// ----- Shelf: every memento in one place, and groups of them -----
-app.get('/api/shelf', requireOwner, (req, res) => {
-  const mementos = db.prepare(`
-    SELECT k.id, k.type, k.label, k.from_name, k.photo, k.created_at, k.embeddings IS NOT NULL AS enrolled,
-           t.id AS trip_id, t.title AS trip, t.recap, t.cover_photo
-    FROM keys k JOIN trips t ON t.id = k.trip_id ORDER BY k.created_at DESC`).all().map(m => {
-    const recap = JSON.parse(m.recap || '{}');
-    const cover = m.cover_photo || db.prepare('SELECT id FROM photos WHERE trip_id=? AND guest_safe=1 ORDER BY taken_at LIMIT 1').get(m.trip_id)?.id || null;
-    const groups = db.prepare('SELECT group_id FROM group_members WHERE key_id=?').all(m.id).map(g => g.group_id);
-    return { id: m.id, type: m.type, label: m.label, from_name: m.from_name, enrolled: !!m.enrolled, trip_id: m.trip_id, trip: m.trip,
-      start: recap.start || null, photo: m.photo ? `/memento/m_${m.id}.jpg?v=${m.photo}` : null, cover: cover ? `/media/${cover}_t.jpg` : null, groups };
+// What the holder (or the owner, previewing) sees when a memento is opened.
+app.get('/api/mementos/:id/view', requireUser, (req, res) => {
+  const m = mementoRow(req.params.id), u = currentUser(req);
+  if (!m) return res.status(404).json({ error: 'This memento no longer exists.' });
+  const owner = m.trip_owner === u.id;
+  if (!owner && m.holder_id !== u.id) return res.status(404).json({ error: 'This memento is not on your shelf.' });
+  if (!owner && !m.active) return res.status(403).json({ error: 'The owner has removed access to these photos.' });
+  const t = tripOut(db.prepare('SELECT * FROM trips WHERE id=?').get(m.trip_id));
+  const all = owner && req.query.all === '1';
+  res.json({
+    title: t.title, subtitle: t.subtitle, recap: t.recap,
+    photos: tripPhotos(t.id, !all).map(p => ({ id: p.id, w: p.width, h: p.height, taken_at: p.taken_at, url: `/media/${p.id}.jpg`, thumb: `/media/${p.id}_t.jpg` })),
+    memento: { id: m.id, label: m.label, from_name: m.from_name, message: m.message, can_reply: !owner }
   });
-  const groups = db.prepare('SELECT g.id, g.name, COUNT(m.key_id) AS count FROM groups g LEFT JOIN group_members m ON m.group_id=g.id GROUP BY g.id ORDER BY g.name COLLATE NOCASE').all();
+});
+// The owner can preview the trip without a memento.
+app.get('/api/trips/:id/view', requireUser, (req, res) => {
+  const t = tripOut(myTrip(req, req.params.id));
+  if (!t) return res.status(404).json({ error: 'Not found' });
+  const all = req.query.all === '1';
+  res.json({ title: t.title, subtitle: t.subtitle, recap: t.recap,
+    photos: tripPhotos(t.id, !all).map(p => ({ id: p.id, w: p.width, h: p.height, taken_at: p.taken_at, url: `/media/${p.id}.jpg`, thumb: `/media/${p.id}_t.jpg` })) });
+});
+app.post('/api/mementos/:id/reply', requireUser, (req, res) => {
+  const m = mementoRow(req.params.id), u = currentUser(req);
+  const text = String(req.body.text || '').trim().slice(0, 600);
+  if (!m || m.holder_id !== u.id || !m.active) return res.status(404).json({ error: 'Not found' });
+  if (!text) return res.status(400).json({ error: 'Write a message first.' });
+  if (limited('reply', u.id, 20, 3600e3)) return res.status(429).json({ error: 'Too many notes; try later.' });
+  db.prepare('INSERT INTO replies(key_id,name,text,created_at,user_id) VALUES(?,?,?,?,?)').run(m.id, u.name, text, Date.now(), u.id);
+  res.json({ ok: true });
+});
+
+// ---------- Claiming a gift ----------
+app.get('/api/invites/:token', (req, res) => {
+  if (limited('invite', req.ip, 60, 600e3)) return res.status(429).json({ error: 'Too many requests. Try again shortly.' });
+  const m = db.prepare('SELECT k.*, u.name AS owner_name FROM keys k JOIN trips t ON t.id=k.trip_id JOIN users u ON u.id=t.owner_id WHERE k.invite_token=?').get(req.params.token);
+  if (!m) return res.status(404).json({ error: 'This invite has been used or cancelled. Ask the person who sent it for a new one.' });
+  res.json({ label: m.label, from_name: m.from_name || m.owner_name, owner_name: m.owner_name,
+    photo: m.photo ? `/memento/m_${m.id}.jpg?v=${m.photo}&t=${m.invite_token}` : null });
+});
+app.post('/api/invites/:token/claim', requireUser, (req, res) => {
+  const u = currentUser(req);
+  const m = db.prepare('SELECT k.*, t.owner_id AS trip_owner FROM keys k JOIN trips t ON t.id=k.trip_id WHERE k.invite_token=?').get(req.params.token);
+  if (!m) return res.status(404).json({ error: 'This invite has been used or cancelled.' });
+  if (m.trip_owner === u.id) return res.status(400).json({ error: "This is your own invite. Send the link to the person you're giving the memento to." });
+  db.prepare('DELETE FROM group_members WHERE key_id=?').run(m.id);
+  db.prepare('UPDATE keys SET holder_id=?, invite_token=NULL, active=1, claimed_at=? WHERE id=?').run(u.id, Date.now(), m.id);
+  res.json({ id: m.id });
+});
+
+// ---------- Shelf and groups (each person's own) ----------
+app.get('/api/shelf', requireUser, (req, res) => {
+  const u = currentUser(req);
+  const mementos = db.prepare(`
+    SELECT k.id, k.label, k.from_name, k.photo, k.active, k.created_at, k.embeddings IS NOT NULL AS enrolled,
+           t.id AS trip_id, t.title AS trip, t.recap, t.cover_photo, t.owner_id, o.name AS owner_name
+    FROM keys k JOIN trips t ON t.id=k.trip_id JOIN users o ON o.id=t.owner_id
+    WHERE k.holder_id=? ORDER BY COALESCE(k.claimed_at, k.created_at) DESC`).all(u.id).map(m => {
+    const recap = JSON.parse(m.recap || '{}'), mine = m.owner_id === u.id;
+    const cover = m.active ? (m.cover_photo && db.prepare('SELECT guest_safe FROM photos WHERE id=?').get(m.cover_photo)?.guest_safe ? m.cover_photo : firstPhoto(m.trip_id)) : null;
+    return { id: m.id, label: m.label, from_name: m.from_name, active: !!m.active, enrolled: !!m.enrolled, mine,
+      trip_id: mine ? m.trip_id : null, trip: m.trip, from: mine ? null : (m.from_name || m.owner_name), start: recap.start || null,
+      photo: m.photo ? `/memento/m_${m.id}.jpg?v=${m.photo}` : null, cover: cover ? `/media/${cover}_t.jpg` : null,
+      groups: db.prepare('SELECT gm.group_id FROM group_members gm JOIN groups g ON g.id=gm.group_id WHERE gm.key_id=? AND g.user_id=?').all(m.id, u.id).map(g => g.group_id) };
+  });
+  const groups = db.prepare(`SELECT g.id, g.name, COUNT(k.id) AS count FROM groups g
+    LEFT JOIN group_members gm ON gm.group_id=g.id LEFT JOIN keys k ON k.id=gm.key_id AND k.holder_id=?
+    WHERE g.user_id=? GROUP BY g.id ORDER BY g.name COLLATE NOCASE`).all(u.id, u.id);
   res.json({ mementos, groups });
 });
-app.post('/api/groups', requireOwner, (req, res) => {
+const myGroup = (req, gid) => db.prepare('SELECT * FROM groups WHERE id=? AND user_id=?').get(gid, currentUser(req).id);
+const heldIds = (req, ids) => (Array.isArray(ids) ? ids : []).map(String).filter(k => db.prepare('SELECT 1 FROM keys WHERE id=? AND holder_id=?').get(k, currentUser(req).id));
+app.post('/api/groups', requireUser, (req, res) => {
   const name = String(req.body.name || '').trim().slice(0, 60);
   if (!name) return res.status(400).json({ error: 'Name the group.' });
   const gid = id(8);
-  db.prepare('INSERT INTO groups(id,name,created_at) VALUES(?,?,?)').run(gid, name, Date.now());
-  const add = db.prepare('INSERT OR IGNORE INTO group_members(group_id,key_id) SELECT ?, id FROM keys WHERE id=?');
-  for (const k of (Array.isArray(req.body.key_ids) ? req.body.key_ids : [])) add.run(gid, String(k));
+  db.prepare('INSERT INTO groups(id,name,created_at,user_id) VALUES(?,?,?,?)').run(gid, name, Date.now(), currentUser(req).id);
+  for (const k of heldIds(req, req.body.key_ids)) db.prepare('INSERT OR IGNORE INTO group_members(group_id,key_id) VALUES(?,?)').run(gid, k);
   res.json({ id: gid });
 });
-app.patch('/api/groups/:id', requireOwner, (req, res) => {
+app.patch('/api/groups/:id', requireUser, (req, res) => {
   const name = String(req.body.name || '').trim().slice(0, 60);
   if (!name) return res.status(400).json({ error: 'Name the group.' });
+  if (!myGroup(req, req.params.id)) return res.status(404).json({ error: 'Not found' });
   db.prepare('UPDATE groups SET name=? WHERE id=?').run(name, req.params.id);
   res.json({ ok: true });
 });
-app.delete('/api/groups/:id', requireOwner, (req, res) => {
+app.delete('/api/groups/:id', requireUser, (req, res) => {
+  if (!myGroup(req, req.params.id)) return res.status(404).json({ error: 'Not found' });
   db.prepare('DELETE FROM group_members WHERE group_id=?').run(req.params.id);
   db.prepare('DELETE FROM groups WHERE id=?').run(req.params.id);
   res.json({ ok: true });
 });
-// Add or remove several mementos at once.
-app.post('/api/groups/:id/members', requireOwner, (req, res) => {
-  if (!db.prepare('SELECT 1 FROM groups WHERE id=?').get(req.params.id)) return res.status(404).json({ error: 'Not found' });
-  const ids = (Array.isArray(req.body.key_ids) ? req.body.key_ids : []).map(String);
-  const stmt = req.body.remove
-    ? db.prepare('DELETE FROM group_members WHERE group_id=? AND key_id=?')
-    : db.prepare('INSERT OR IGNORE INTO group_members(group_id,key_id) SELECT ?, id FROM keys WHERE id=?');
-  for (const k of ids) stmt.run(req.params.id, k);
+app.post('/api/groups/:id/members', requireUser, (req, res) => {
+  if (!myGroup(req, req.params.id)) return res.status(404).json({ error: 'Not found' });
+  const stmt = req.body.remove ? db.prepare('DELETE FROM group_members WHERE group_id=? AND key_id=?') : db.prepare('INSERT OR IGNORE INTO group_members(group_id,key_id) VALUES(?,?)');
+  for (const k of heldIds(req, req.body.key_ids)) stmt.run(req.params.id, k);
   res.json({ ok: true });
 });
-// Set exactly which groups one memento is in.
-app.put('/api/keys/:id/groups', requireOwner, (req, res) => {
-  const kid = req.params.id;
-  db.prepare('DELETE FROM group_members WHERE key_id=?').run(kid);
-  const add = db.prepare('INSERT OR IGNORE INTO group_members(group_id,key_id) SELECT id, ? FROM groups WHERE id=?');
-  for (const g of (Array.isArray(req.body.group_ids) ? req.body.group_ids : [])) add.run(kid, String(g));
-  res.json({ ok: true });
-});
-app.post('/api/keys/:id/embeddings', requireOwner, (req, res) => {
-  const vecs = Array.isArray(req.body.vectors) ? req.body.vectors.filter(v => Array.isArray(v) && v.length >= 64 && v.length <= 2048).slice(0, 40) : [];
-  if (!vecs.length) return res.status(400).json({ error: 'No images captured.' });
-  db.prepare('UPDATE keys SET embeddings=? WHERE id=?').run(JSON.stringify(vecs.map(v => v.map(x => Math.round(x * 1e4) / 1e4))), req.params.id);
-  res.json({ ok: true, count: vecs.length });
-});
-// Objects registered at a home near the scanner's location (all, if no location given).
-app.get('/api/objects', requireOwner, (req, res) => {
-  const home = getSetting('home');
-  const lat = Number(req.query.lat), lng = Number(req.query.lng);
-  const here = Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
-  const distance = home && here ? hav(home, here) : null;
-  const rows = db.prepare(`SELECT k.id, k.label, k.embeddings, t.title FROM keys k JOIN trips t ON t.id=k.trip_id WHERE k.type='object' AND k.embeddings IS NOT NULL`).all();
-  res.json({ home, distance_km: distance, near_home: distance == null ? null : distance < 1, objects: rows.map(r => ({ id: r.id, label: r.label, trip: r.title, vectors: JSON.parse(r.embeddings) })) });
-});
-app.put('/api/home', requireOwner, (req, res) => {
-  const lat = Number(req.body.lat), lng = Number(req.body.lng);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return res.status(400).json({ error: 'No location.' });
-  setSetting('home', { lat: Math.round(lat * 1e4) / 1e4, lng: Math.round(lng * 1e4) / 1e4, set_at: Date.now() }); // ~10 m precision
+app.put('/api/mementos/:id/groups', requireUser, (req, res) => {
+  const [mid] = heldIds(req, [req.params.id]);
+  if (!mid) return res.status(404).json({ error: 'Not found' });
+  db.prepare('DELETE FROM group_members WHERE key_id=? AND group_id IN (SELECT id FROM groups WHERE user_id=?)').run(mid, currentUser(req).id);
+  for (const g of (Array.isArray(req.body.group_ids) ? req.body.group_ids : [])) if (myGroup(req, String(g))) db.prepare('INSERT OR IGNORE INTO group_members(group_id,key_id) VALUES(?,?)').run(String(g), mid);
   res.json({ ok: true });
 });
 
-// ----- Development only: wipe every trip, photo, memento, reply and setting. Remove before launch. -----
-app.post('/api/wipe', requireOwner, (req, res) => {
+// ---------- Scanning: the mementos on my shelf, matched near my home ----------
+app.get('/api/objects', requireUser, (req, res) => {
+  const u = currentUser(req), home = u.home ? JSON.parse(u.home) : null;
+  const lat = Number(req.query.lat), lng = Number(req.query.lng);
+  const here = Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+  const distance = home && here ? hav(home, here) : null;
+  const rows = db.prepare(`SELECT k.id, k.label, k.embeddings, t.title FROM keys k JOIN trips t ON t.id=k.trip_id
+    WHERE k.holder_id=? AND k.active=1 AND k.embeddings IS NOT NULL`).all(u.id);
+  res.json({ home, distance_km: distance, near_home: distance == null ? null : distance < 1, objects: rows.map(r => ({ id: r.id, label: r.label, trip: r.title, vectors: JSON.parse(r.embeddings) })) });
+});
+
+// ---------- Development only: wipe all trips, photos, mementos and groups (accounts stay). Remove before launch. ----------
+app.post('/api/wipe', requireUser, (req, res) => {
+  if (!isAdmin(currentUser(req))) return res.status(403).json({ error: 'Only the admin account can do this.' });
   if (req.body.confirm !== 'WIPE') return res.status(400).json({ error: 'Type WIPE to confirm.' });
-  db.exec('DELETE FROM replies; DELETE FROM group_members; DELETE FROM groups; DELETE FROM keys; DELETE FROM photos; DELETE FROM trips; DELETE FROM settings;');
+  db.exec("DELETE FROM replies; DELETE FROM group_members; DELETE FROM groups; DELETE FROM keys; DELETE FROM photos; DELETE FROM trips; DELETE FROM settings; UPDATE users SET home=NULL;");
   for (const f of fs.readdirSync(PHOTO_DIR)) fs.rmSync(path.join(PHOTO_DIR, f), { force: true });
   geoCache.clear();
   res.json({ ok: true });
 });
 
-// ----- Public: what a guest or gift recipient sees -----
-function publicTrip(tripId, owner, keyId) {
-  const t = tripOut(db.prepare('SELECT * FROM trips WHERE id=?').get(tripId));
-  if (!t) return null;
-  return { title: t.title, subtitle: t.subtitle, recap: t.recap, photos: tripPhotos(tripId, !owner).map(p => ({
-    id: p.id, w: p.width, h: p.height, taken_at: p.taken_at,
-    url: keyId ? guestMediaUrl(keyId, p.id, false) : `/media/${p.id}.jpg`,
-    thumb: keyId ? guestMediaUrl(keyId, p.id, true) : `/media/${p.id}_t.jpg`
-  })) };
-}
-app.get('/api/public/key/:code', (req, res) => {
-  if (limited('key', req.ip, 120, 60e3) || (hits.get('keymiss:' + req.ip) || []).filter(t => Date.now() - t < 600e3).length >= 30)
-    return res.status(429).json({ error: 'Too many requests. Try again in a few minutes.' });
-  const k = db.prepare('SELECT * FROM keys WHERE id=?').get(req.params.code);
-  if (!k) { limited('keymiss', req.ip, 1e9, 600e3); return res.status(404).json({ error: 'This memento is not linked to a trip.' }); }
-  const trip = publicTrip(k.trip_id, false, k.id);
-  res.json({ ...trip, key: { id: k.id, label: k.label, from_name: k.from_name, message: k.message, type: k.type } });
-});
-app.get('/api/public/trip/:id', requireOwner, (req, res) => {
-  const trip = publicTrip(req.params.id, req.query.all === '1');
-  trip ? res.json(trip) : res.status(404).json({ error: 'Not found' });
-});
-app.post('/api/public/key/:code/reply', (req, res) => {
-  const k = db.prepare('SELECT id FROM keys WHERE id=?').get(req.params.code);
-  const text = String(req.body.text || '').trim().slice(0, 600);
-  if (!k || !text) return res.status(400).json({ error: 'Write a message first.' });
-  const recent = db.prepare('SELECT COUNT(*) n FROM replies WHERE key_id=? AND created_at>?').get(k.id, Date.now() - 3600e3).n;
-  if (recent >= 10) return res.status(429).json({ error: 'Too many replies; try later.' });
-  db.prepare('INSERT INTO replies(key_id,name,text,created_at) VALUES(?,?,?,?)').run(k.id, String(req.body.name || '').slice(0, 60), text, Date.now());
-  res.json({ ok: true });
-});
-
-// ----- Pages -----
+// ---------- Pages ----------
 const page = f => (req, res) => res.sendFile(path.join(__dirname, 'public', f));
-app.get('/k/:code', page('play.html'));          // the URL written to an NFC tag
+app.get('/m/:id', page('play.html'));
 app.get('/play/:trip', page('play.html'));
 app.get('/trip/:id', page('trip.html'));
+app.get('/claim/:token', page('claim.html'));
 app.get('/scan', page('scan.html'));
 app.get('/shelf', page('shelf.html'));
+app.get('/k/:code', (req, res) => res.redirect('/'));   // old NFC links
 app.get('/healthz', (req, res) => res.send('ok'));
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
 
-// One-time: rebuild old recaps so hidden photos stop shaping guest maps.
 if (getSetting('recap_version') !== 2) {
   (async () => { for (const t of db.prepare('SELECT id FROM trips').all()) await refreshRecap(t.id).catch(() => {}); setSetting('recap_version', 2); })();
 }

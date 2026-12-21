@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>A memento for you · Memento</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  .gift { aspect-ratio: 1; max-width: 260px; margin: 6px auto 16px; border-radius: 16px; background: #e9e1d3 center/cover; box-shadow: 0 10px 24px -12px rgba(60,40,20,.5); }
+</style>
+</head>
+<body>
+<div class="wrap" style="max-width:440px">
+  <div class="top"><a class="brand" href="/">Memento</a></div>
+  <div class="card center" id="intro"><p class="muted">Opening your invite…</p></div>
+
+  <div class="card hide" id="auth">
+    <h3 id="authTitle">Create your account to claim it</h3>
+    <form id="authForm">
+      <div id="nameField"><label for="name">Your name</label><input id="name" autocomplete="name" maxlength="60"></div>
+      <label for="email">Email</label><input id="email" type="email" autocomplete="email" required>
+      <label for="pw">Password</label><input id="pw" type="password" autocomplete="new-password" required>
+      <p class="muted small" id="pwHint">At least 10 characters.</p>
+      <p><button class="primary" type="submit" id="authBtn">Create account and claim</button></p>
+    </form>
+    <p class="small muted" id="switchText"></p>
+  </div>
+
+  <div class="card hide center" id="claimCard">
+    <p class="muted small" id="who"></p>
+    <button class="primary" id="claim">Claim this memento</button>
+  </div>
+
+  <div class="card hide center" id="done">
+    <h2>It's on your shelf</h2>
+    <p class="muted">Open it any time, or point the camera at it at home. For the best recognition, teach the camera once where it lives: Shelf → tap it → <b>Teach camera here</b>.</p>
+    <div class="row" style="justify-content:center"><a class="btn primary" id="watch">Watch the trip</a><a class="btn" href="/shelf">Go to my shelf</a></div>
+  </div>
+</div>
+<script type="module">
+import { $, api, esc, toast } from '/common.js';
+const token = location.pathname.split('/').pop();
+let mode = 'signup';
+
+async function init() {
+  let inv;
+  try { inv = await api(`/api/invites/${token}`); }
+  catch (e) { $('#intro').innerHTML = `<h2>Invite unavailable</h2><p class="muted">${esc(e.message)}</p>`; return; }
+  $('#intro').innerHTML = `
+    ${inv.photo ? `<div class="gift" style="background-image:url('${inv.photo}')"></div>` : ''}
+    <h2>${esc(inv.from_name)} sent you a memento</h2>
+    ${inv.label ? `<p style="font:500 18px Fraunces,serif">${esc(inv.label)}</p>` : ''}
+    <p class="muted small">Claim it to see the photos from the trip it came from.</p>`;
+  const me = await api('/api/me');
+  if (me.user) { $('#who').textContent = `Signed in as ${me.user.name} (${me.user.email})`; $('#claimCard').classList.remove('hide'); }
+  else { $('#auth').classList.remove('hide'); setMode('signup'); }
+}
+
+function setMode(m) {
+  mode = m;
+  const up = m === 'signup';
+  $('#authTitle').textContent = up ? 'Create your account to claim it' : 'Sign in to claim it';
+  $('#nameField').classList.toggle('hide', !up);
+  $('#pwHint').classList.toggle('hide', !up);
+  $('#pw').autocomplete = up ? 'new-password' : 'current-password';
+  $('#authBtn').textContent = up ? 'Create account and claim' : 'Sign in and claim';
+  $('#switchText').innerHTML = up ? 'Already use Memento? <a href="#" id="sw">Sign in</a>' : 'New to Memento? <a href="#" id="sw">Create an account</a>';
+  $('#sw').onclick = e => { e.preventDefault(); setMode(up ? 'signin' : 'signup'); };
+}
+
+async function claim() {
+  const { id } = await api(`/api/invites/${token}/claim`, { method: 'POST' });
+  ['#intro', '#auth', '#claimCard'].forEach(s => $(s).classList.add('hide'));
+  $('#watch').href = `/m/${id}`;
+  $('#done').classList.remove('hide');
+}
+
+$('#authForm').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    if (mode === 'signup') await api('/api/signup', { method: 'POST', body: { name: $('#name').value, email: $('#email').value, password: $('#pw').value, invite: token } });
+    else await api('/api/login', { method: 'POST', body: { email: $('#email').value, password: $('#pw').value } });
+    await claim();
+  } catch (err) { toast(err.message, 4000); }
+};
+$('#claim').onclick = () => claim().catch(err => toast(err.message, 4000));
+init();
+</script>
+</body>
+</html>

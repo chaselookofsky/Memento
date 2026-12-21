@@ -10,24 +10,30 @@
 <div class="wrap">
   <div class="top">
     <a class="brand" href="/">Memento</a>
-    <div class="row" id="ownerBar" hidden>
+    <div class="row hide" id="ownerBar">
       <a class="btn" href="/shelf">Shelf</a>
-      <a class="btn primary" href="/scan">Scan a souvenir</a>
+      <a class="btn primary" href="/scan">Scan</a>
       <button id="logout">Sign out</button>
     </div>
   </div>
 
-  <section id="login" class="card hide" style="max-width:380px;margin:40px auto">
-    <h2>Welcome back</h2>
+  <section id="auth" class="card hide" style="max-width:400px;margin:30px auto">
+    <h2 id="authTitle">Welcome back</h2>
     <p class="muted">Your souvenirs, linked to the trips they came from.</p>
-    <form id="loginForm">
-      <label for="pw">Password</label>
-      <input id="pw" type="password" autocomplete="current-password" required>
-      <p><button class="primary" type="submit">Sign in</button></p>
+    <form id="authForm">
+      <div id="signupFields" class="hide">
+        <label for="name">Your name</label><input id="name" autocomplete="name" maxlength="60">
+      </div>
+      <label for="email">Email</label><input id="email" type="email" autocomplete="email" required>
+      <label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" required>
+      <div id="codeField" class="hide"><label for="code">Invite code</label><input id="code" autocomplete="off"></div>
+      <p><button class="primary" type="submit" id="authBtn">Sign in</button></p>
     </form>
+    <p class="small muted" id="switchText">New here? <a href="#" id="switch">Create an account</a></p>
   </section>
 
   <section id="dash" class="hide">
+    <p class="muted" id="hello" style="margin-top:-8px"></p>
     <div class="card">
       <h2>New trip</h2>
       <form id="newTrip" class="row">
@@ -38,25 +44,43 @@
     <div id="trips" class="trips"></div>
     <div class="card" style="margin-top:16px">
       <h3>Home location</h3>
-      <p class="muted small" id="homeText">Camera recognition matches souvenirs registered at your home. Set it while you're at home; update it if you move.</p>
+      <p class="muted small" id="homeText">Scanning matches the mementos on your shelf at home. Set it while you're at home; update it if you move.</p>
       <button id="setHome">Set this place as home</button>
     </div>
     <!-- Development only: remove before launch -->
-    <div class="card" style="border-color:#d9a58c">
+    <div class="card hide" id="wipeCard" style="border-color:#d9a58c">
       <h3>Wipe all data</h3>
-      <p class="muted small">For testing. Deletes every trip, photo, memento, reply and your home location. Tags already written will stop working.</p>
+      <p class="muted small">For testing. Deletes every trip, photo, memento and group for all accounts. Accounts stay.</p>
       <button id="wipe" style="color:#a3401c;border-color:#d9a58c">Wipe everything</button>
     </div>
   </section>
 </div>
 <script type="module">
 import { $, api, esc, toast, dateRange, getLocation } from '/common.js';
+let mode = 'signin', beta = false;
+const next = new URLSearchParams(location.search).get('next');
+
+function setMode(m) {
+  mode = m;
+  const up = m === 'signup';
+  $('#authTitle').textContent = up ? 'Create your account' : 'Welcome back';
+  $('#signupFields').classList.toggle('hide', !up);
+  $('#codeField').classList.toggle('hide', !(up && beta));
+  $('#authBtn').textContent = up ? 'Create account' : 'Sign in';
+  $('#pw').autocomplete = up ? 'new-password' : 'current-password';
+  $('#switchText').innerHTML = up ? 'Have an account? <a href="#" id="switch">Sign in</a>' : 'New here? <a href="#" id="switch">Create an account</a>';
+  $('#switch').onclick = e => { e.preventDefault(); setMode(up ? 'signin' : 'signup'); };
+}
 
 async function init() {
   const me = await api('/api/me');
-  if (!me.owner) { $('#login').classList.remove('hide'); return; }
-  $('#ownerBar').hidden = false;
+  beta = me.beta;
+  if (!me.user) { $('#auth').classList.remove('hide'); setMode('signin'); return; }
+  if (next && next.startsWith('/')) { location.href = next; return; }
+  $('#ownerBar').classList.remove('hide');
   $('#dash').classList.remove('hide');
+  $('#hello').textContent = `Signed in as ${me.user.name}`;
+  if (me.admin) $('#wipeCard').classList.remove('hide');
   if (me.home) $('#homeText').textContent = `Home set ${new Date(me.home.set_at).toLocaleDateString()}. Update it if you move.`;
   const trips = await api('/api/trips');
   $('#trips').innerHTML = trips.length ? trips.map(t => `
@@ -65,17 +89,18 @@ async function init() {
       <div class="meta">
         <h3>${esc(t.title)}</h3>
         <div class="muted small">${esc(dateRange(t.recap.start, t.recap.end) || 'No photos yet')}</div>
-        <div class="muted small">${t.photo_count} photos · ${t.key_count} memento${t.key_count === 1 ? '' : 's'}</div>
+        <div class="muted small">${t.photo_count} photos · ${t.memento_count} memento${t.memento_count === 1 ? '' : 's'}</div>
       </div>
     </a>`).join('') : '<p class="muted">No trips yet. Create one above, then add photos.</p>';
 }
 
-$('#loginForm').onsubmit = async e => {
+$('#authForm').onsubmit = async e => {
   e.preventDefault();
-  try { await api('/api/login', { method: 'POST', body: { password: $('#pw').value } }); location.reload(); }
-  catch (err) { toast(err.message); }
+  const body = { email: $('#email').value, password: $('#pw').value, name: $('#name').value, code: $('#code').value };
+  try { await api(mode === 'signup' ? '/api/signup' : '/api/login', { method: 'POST', body }); location.reload(); }
+  catch (err) { toast(err.message, 4000); }
 };
-$('#logout').onclick = async () => { await api('/api/logout', { method: 'POST' }); location.reload(); };
+$('#logout').onclick = async () => { await api('/api/logout', { method: 'POST' }); location.href = '/'; };
 $('#newTrip').onsubmit = async e => {
   e.preventDefault();
   const { id } = await api('/api/trips', { method: 'POST', body: { title: $('#title').value } });
@@ -91,7 +116,7 @@ $('#setHome').onclick = async () => {
   toast('Home location saved');
 };
 $('#wipe').onclick = async () => {
-  const typed = prompt('This permanently deletes all trips, photos, mementos, replies and your home location. It cannot be undone.\n\nType WIPE to confirm.');
+  const typed = prompt('This permanently deletes every trip, photo, memento and group for all accounts. It cannot be undone.\n\nType WIPE to confirm.');
   if (typed === null) return;
   if (typed.trim().toUpperCase() !== 'WIPE') return toast('Nothing deleted.');
   try { await api('/api/wipe', { method: 'POST', body: { confirm: 'WIPE' } }); toast('All data wiped'); setTimeout(() => location.reload(), 800); }

@@ -2,13 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Scan a souvenir · Memento</title>
+<title>Scan · Memento</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <div class="wrap" style="max-width:520px">
   <div class="top"><a class="brand" href="/">← Memento</a></div>
-  <h2>Point at a souvenir</h2>
+  <h2>Point at a memento</h2>
   <p class="muted small" id="where">Checking your location…</p>
   <div class="aim"><video class="cam" id="video" playsinline muted></video></div>
   <canvas id="canvas" hidden></canvas>
@@ -28,14 +28,14 @@ const HOLD = 3;       // matching frames in a row before opening the trip
 
 async function main() {
   const me = await api('/api/me');
-  if (!me.owner) { location.href = '/'; return; }
+  if (!me.user) { location.href = '/?next=/scan'; return; }
   const loc = await getLocation();
   const { objects, near_home, distance_km } = await api('/api/objects' + (loc ? `?lat=${loc.lat}&lng=${loc.lng}` : ''));
-  $('#where').textContent = !loc ? 'Location is off, so this matches against all your souvenirs.'
-    : near_home === false ? `You're about ${distance_km.toFixed(1)} km from your saved home. Matching against all your souvenirs anyway.`
-    : near_home ? `At home · ${objects.length} souvenir${objects.length === 1 ? '' : 's'} known.`
+  $('#where').textContent = !loc ? 'Location is off, so this matches against all your mementos.'
+    : near_home === false ? `You're about ${distance_km.toFixed(1)} km from your saved home. Matching against all your mementos anyway.`
+    : near_home ? `At home · ${objects.length} memento${objects.length === 1 ? '' : 's'} known.`
     : 'No home location saved yet; set it on the main page.';
-  if (!objects.length) { $('#best').textContent = 'No souvenirs taught yet.'; $('#hint').innerHTML = 'Open a trip and choose <b>Add a shelf souvenir</b>.'; return; }
+  if (!objects.length) { $('#best').textContent = 'No mementos on your shelf yet.'; $('#hint').innerHTML = 'Open a trip and choose <b>Add a memento</b>, or claim one someone sent you.'; return; }
 
   await startCamera($('#video'));
   await loadModel(p => { $('#best').textContent = `Loading the recognition model… ${p}%`; });
@@ -50,7 +50,7 @@ async function main() {
     $('#best').textContent = sure ? `${top.label} · ${top.trip}` : 'Looking…';
     streak = sure && last === top.id ? streak + 1 : sure ? 1 : 0;
     last = sure ? top.id : null;
-    if (streak >= HOLD) { location.href = `/k/${top.id}`; return; }
+    if (streak >= HOLD) { location.href = `/m/${top.id}`; return; }
     await new Promise(r => setTimeout(r, 150));
   }
 }
