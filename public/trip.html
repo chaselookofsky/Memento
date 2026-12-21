@@ -101,7 +101,7 @@ function renderKeys() {
   $('#keys').innerHTML = trip.keys.length ? trip.keys.map(k => {
     const url = `${origin}/k/${k.id}`;
     return `<div class="key">
-      <div class="row"><span class="tag">${k.type === 'nfc' ? 'Gift tag' : 'Shelf souvenir'}</span><b>${esc(k.label || 'Untitled')}</b></div>
+      <div class="row">${k.photo ? `<span style="width:44px;height:44px;border-radius:8px;background:#e9e1d3 url('/memento/m_${k.id}.jpg?v=${k.photo}') center/cover;flex:none"></span>` : ''}<span class="tag">${k.type === 'nfc' ? 'Gift tag' : 'Shelf souvenir'}</span><b>${esc(k.label || 'Untitled')}</b></div>
       ${k.from_name ? `<div class="small muted">From ${esc(k.from_name)}</div>` : ''}
       ${k.message ? `<div class="small" style="margin:4px 0">“${esc(k.message)}”</div>` : ''}
       ${k.type === 'nfc' ? `
@@ -109,7 +109,7 @@ function renderKeys() {
         <div class="row" style="margin-top:4px"><span class="url grow">${esc(url)}</span><button data-act="copy" data-url="${esc(url)}">Copy</button><button data-act="qr" data-url="${esc(url)}">QR backup</button></div>
         <div class="qr" id="qr-${k.id}"></div>`
       : `<div class="small ${k.enrolled ? 'muted' : ''}" style="margin-top:6px">${k.enrolled ? 'Camera knows this one.' : 'Not taught yet.'} <a href="#" data-act="teach" data-id="${k.id}">${k.enrolled ? 'Re-teach' : 'Teach the camera'}</a></div>`}
-      <div class="row small" style="margin-top:6px"><a href="/k/${k.id}">Preview</a><a href="#" data-act="edit" data-id="${k.id}">Edit</a><a href="#" data-act="delkey" data-id="${k.id}">Remove</a></div>
+      <div class="row small" style="margin-top:6px"><a href="/k/${k.id}">Preview</a><a href="#" data-act="edit" data-id="${k.id}">Edit</a><a href="#" data-act="kphoto" data-id="${k.id}">${k.photo ? 'Change photo' : 'Add photo'}</a><a href="#" data-act="delkey" data-id="${k.id}">Remove</a></div>
       ${k.replies.map(r => `<div class="reply"><b>${esc(r.name || 'Someone')}</b>: ${esc(r.text)}</div>`).join('')}
     </div>`;
   }).join('') : '<p class="muted small">No mementos yet.</p>';
@@ -159,6 +159,15 @@ document.addEventListener('click', async e => {
   if (act === 'edit') openGift(trip.keys.find(k => k.id === id));
   if (act === 'delkey' && confirm('Remove this memento? Its tag or link will stop opening the trip.')) { await api(`/api/keys/${id}`, { method: 'DELETE' }); load(); }
   if (act === 'teach') openObject(id);
+  if (act === 'kphoto') {
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
+    inp.onchange = async () => {
+      if (!inp.files[0]) return;
+      const fd = new FormData(); fd.append('photo', inp.files[0]);
+      try { await api(`/api/keys/${id}/photo`, { method: 'POST', body: fd }); toast('Photo saved'); load(); } catch (err) { toast(err.message); }
+    };
+    inp.click();
+  }
 });
 
 // ----- Gift tags -----
@@ -203,6 +212,10 @@ $('#oCancel').onclick = closeObject;
 $('#oStart').onclick = async () => {
   $('#oStart').disabled = true;
   const vectors = [], N = 14;
+  // Keep a clear frame of the souvenir as its photo on the shelf.
+  const snap = document.createElement('canvas');
+  vision.grabFrame($('#oVideo'), snap, 800, 0.85);
+  const snapBlob = await new Promise(r => snap.toBlob(r, 'image/jpeg', 0.85));
   for (let i = 0; i < N; i++) {
     $('#oStatus').textContent = `Capturing view ${i + 1} of ${N}… keep moving slowly around it.`;
     vectors.push(await vision.embed(vision.grabFrame($('#oVideo'), $('#oCanvas'))));
@@ -212,6 +225,10 @@ $('#oStart').onclick = async () => {
   try {
     if (!teachId) teachId = (await api(`/api/trips/${tripId}/keys`, { method: 'POST', body: { type: 'object', label: $('#oLabel').value || 'Souvenir' } })).id;
     await api(`/api/keys/${teachId}/embeddings`, { method: 'POST', body: { vectors } });
+    if (snapBlob && !trip.keys.find(k => k.id === teachId)?.photo) {
+      const fd = new FormData(); fd.append('photo', snapBlob, 'memento.jpg');
+      await api(`/api/keys/${teachId}/photo`, { method: 'POST', body: fd }).catch(() => {});
+    }
     toast('Souvenir saved. Try it from Scan a souvenir.');
     closeObject(); load();
   } catch (err) { $('#oStatus').textContent = err.message; $('#oStart').disabled = false; }

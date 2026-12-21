@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Shelf · Memento</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  .chips { display: flex; gap: 8px; overflow-x: auto; padding: 2px 0 10px; margin: 0 -16px; padding-left: 16px; padding-right: 16px; scrollbar-width: none; }
+  .chips::-webkit-scrollbar { display: none; }
+  .chip { flex: none; padding: 7px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); font: 500 14px Inter, sans-serif; color: var(--ink); cursor: pointer; white-space: nowrap; }
+  .chip.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .chip.add { border-style: dashed; color: var(--muted); }
+  .shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 22px 14px; margin-top: 8px; }
+  .item { position: relative; cursor: pointer; }
+  .item .pic { aspect-ratio: 1; border-radius: 12px 12px 4px 4px; background: #e9e1d3 center/cover; display: grid; place-items: center; font-size: 40px; color: #b9ab98; }
+  .item .ledge { height: 9px; margin: 0 -6px; border-radius: 3px; background: linear-gradient(#c99f74, #a97d55); box-shadow: 0 5px 8px -4px rgba(80,50,20,.45); }
+  .item .name { font-weight: 600; margin-top: 8px; line-height: 1.25; }
+  .item .sub { font-size: 12.5px; color: var(--muted); }
+  .item .check { position: absolute; top: 8px; right: 8px; width: 26px; height: 26px; border-radius: 50%; border: 2px solid #fff; background: rgba(0,0,0,.25); display: none; place-items: center; color: #fff; font-size: 15px; font-weight: 700; }
+  .selecting .item .check { display: grid; }
+  .item.sel .check { background: var(--accent); }
+  .item.sel .pic { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .groupbar { display: flex; gap: 14px; font-size: 14px; margin: -2px 0 6px; }
+  .sheet { position: fixed; inset: 0; background: rgba(20,16,12,.55); z-index: 60; display: flex; align-items: flex-end; justify-content: center; }
+  .sheet .body { background: var(--card); width: min(560px, 100%); border-radius: 18px 18px 0 0; padding: 18px 18px calc(18px + env(safe-area-inset-bottom)); max-height: 88dvh; overflow-y: auto; }
+  .sheet .hero { aspect-ratio: 16/10; border-radius: 12px; background: #e9e1d3 center/cover; margin-bottom: 12px; }
+  .opt { display: flex; align-items: center; gap: 10px; padding: 10px 2px; border-top: 1px solid var(--line); cursor: pointer; }
+  .opt input { width: 20px; height: 20px; accent-color: var(--accent); flex: none; }
+  .bulk button { white-space: nowrap; padding: 9px 13px; }
+  .bulk { position: fixed; left: 0; right: 0; bottom: 0; background: var(--card); border-top: 1px solid var(--line); padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); display: flex; gap: 10px; align-items: center; z-index: 40; box-shadow: 0 -6px 16px rgba(0,0,0,.06); }
+  .empty { text-align: center; padding: 40px 10px; }
+</style>
+</head>
+<body>
+<div class="wrap" id="page">
+  <div class="top">
+    <a class="brand" href="/">← Trips</a>
+    <div class="row"><button id="selectBtn">Select</button></div>
+  </div>
+  <h1>Shelf</h1>
+  <p class="muted small" id="count" style="margin-top:-4px"></p>
+  <div class="chips" id="chips"></div>
+  <div class="groupbar hide" id="groupbar"><a href="#" id="renameGroup">Rename group</a><a href="#" id="deleteGroup">Delete group</a></div>
+  <div class="shelf" id="shelf"></div>
+</div>
+
+<div class="bulk hide" id="bulk">
+  <span class="grow small" id="selCount">0 selected</span>
+  <button id="bulkRemove" class="hide">Remove</button>
+  <button class="primary" id="bulkAdd">Add to group</button>
+  <button id="bulkCancel">Done</button>
+</div>
+
+<input type="file" accept="image/*" id="photoInput" hidden>
+
+<script type="module">
+import { $, api, esc, toast } from '/common.js';
+let data = { mementos: [], groups: [] }, filter = 'all', selecting = false;
+const selected = new Set();
+
+async function load() {
+  data = await api('/api/shelf');
+  if (filter !== 'all' && !data.groups.some(g => g.id === filter)) filter = 'all';
+  render();
+}
+
+const visible = () => filter === 'all' ? data.mementos : data.mementos.filter(m => m.groups.includes(filter));
+const year = ms => ms ? new Date(ms).getFullYear() : '';
+
+function render() {
+  const list = visible();
+  $('#count').textContent = `${data.mementos.length} memento${data.mementos.length === 1 ? '' : 's'}${data.groups.length ? ` · ${data.groups.length} group${data.groups.length === 1 ? '' : 's'}` : ''}`;
+  $('#chips').innerHTML = `<button class="chip ${filter === 'all' ? 'on' : ''}" data-f="all">All · ${data.mementos.length}</button>` +
+    data.groups.map(g => `<button class="chip ${filter === g.id ? 'on' : ''}" data-f="${g.id}">${esc(g.name)} · ${g.count}</button>`).join('') +
+    `<button class="chip add" id="newGroupChip">+ New group</button>`;
+  $('#groupbar').classList.toggle('hide', filter === 'all');
+  $('#bulkRemove').classList.toggle('hide', filter === 'all');
+  document.body.classList.toggle('selecting', selecting);
+  $('#bulk').classList.toggle('hide', !selecting);
+  $('#selectBtn').textContent = selecting ? 'Cancel' : 'Select';
+  $('#selCount').textContent = `${selected.size} selected`;
+  $('#page').style.paddingBottom = selecting ? '120px' : '';
+
+  if (!data.mementos.length) {
+    $('#shelf').innerHTML = `<div class="empty muted" style="grid-column:1/-1">Your shelf is empty. Open a trip and add a gift tag or a shelf souvenir.</div>`;
+    return;
+  }
+  if (!list.length) {
+    $('#shelf').innerHTML = `<div class="empty muted" style="grid-column:1/-1">Nothing in this group yet. Tap <b>Select</b>, choose mementos, then <b>Add to group</b>.</div>`;
+    return;
+  }
+  $('#shelf').innerHTML = list.map(m => {
+    const img = m.photo || m.cover;
+    return `<div class="item ${selected.has(m.id) ? 'sel' : ''}" data-id="${m.id}">
+      <div class="pic" style="${img ? `background-image:url('${img}')` : ''}">${img ? '' : '◇'}</div>
+      <div class="ledge"></div>
+      <div class="check">${selected.has(m.id) ? '✓' : ''}</div>
+      <div class="name">${esc(m.label || 'Untitled')}</div>
+      <div class="sub">${esc(m.trip)}${m.start ? ` · ${year(m.start)}` : ''}</div>
+    </div>`;
+  }).join('');
+}
+
+// ----- Filters and groups -----
+$('#chips').addEventListener('click', async e => {
+  const c = e.target.closest('.chip'); if (!c) return;
+  if (c.id === 'newGroupChip') return newGroup(selecting ? [...selected] : []);
+  filter = c.dataset.f; render();
+});
+async function newGroup(keyIds = []) {
+  const name = prompt('Name the group (e.g. Christmas ornaments)');
+  if (!name || !name.trim()) return null;
+  const { id } = await api('/api/groups', { method: 'POST', body: { name, key_ids: keyIds } });
+  toast(keyIds.length ? `Added ${keyIds.length} to “${name.trim()}”` : `Created “${name.trim()}”`);
+  return id;
+}
+$('#renameGroup').onclick = async e => {
+  e.preventDefault();
+  const g = data.groups.find(x => x.id === filter);
+  const name = prompt('Rename group', g.name);
+  if (!name || !name.trim()) return;
+  await api(`/api/groups/${g.id}`, { method: 'PATCH', body: { name } }); load();
+};
+$('#deleteGroup').onclick = async e => {
+  e.preventDefault();
+  const g = data.groups.find(x => x.id === filter);
+  if (!confirm(`Delete the group “${g.name}”? The mementos themselves stay on your shelf.`)) return;
+  await api(`/api/groups/${g.id}`, { method: 'DELETE' }); filter = 'all'; load();
+};
+
+// ----- Selecting several mementos -----
+$('#selectBtn').onclick = () => { selecting = !selecting; selected.clear(); render(); };
+$('#bulkCancel').onclick = () => { selecting = false; selected.clear(); render(); };
+$('#bulkAdd').onclick = () => {
+  if (!selected.size) return toast('Tap mementos to select them first.');
+  openSheet(`
+    <h2>Add ${selected.size} to a group</h2>
+    ${data.groups.map(g => `<div class="opt" data-add="${g.id}"><span class="grow">${esc(g.name)}</span><span class="muted small">${g.count}</span></div>`).join('')}
+    <div class="opt" data-add="new"><b style="color:var(--accent)">+ New group</b></div>
+    <p><button data-close>Cancel</button></p>`, async (e, close) => {
+    const o = e.target.closest('[data-add]'); if (!o) return;
+    const ids = [...selected];
+    if (o.dataset.add === 'new') { close(); const gid = await newGroup(ids); if (gid) { filter = gid; finishBulk(); } return; }
+    await api(`/api/groups/${o.dataset.add}/members`, { method: 'POST', body: { key_ids: ids } });
+    toast(`Added ${ids.length} to “${data.groups.find(g => g.id === o.dataset.add).name}”`);
+    close(); filter = o.dataset.add; finishBulk();
+  });
+};
+$('#bulkRemove').onclick = async () => {
+  if (!selected.size) return toast('Tap mementos to select them first.');
+  await api(`/api/groups/${filter}/members`, { method: 'POST', body: { key_ids: [...selected], remove: true } });
+  toast(`Removed ${selected.size} from the group`); finishBulk();
+};
+function finishBulk() { selecting = false; selected.clear(); load(); }
+
+// ----- Tapping a memento -----
+$('#shelf').addEventListener('click', e => {
+  const it = e.target.closest('.item'); if (!it) return;
+  const id = it.dataset.id;
+  if (selecting) { selected.has(id) ? selected.delete(id) : selected.add(id); render(); return; }
+  openDetail(data.mementos.find(m => m.id === id));
+});
+
+function openDetail(m) {
+  const img = m.photo || m.cover;
+  openSheet(`
+    <div class="hero" style="${img ? `background-image:url('${img}')` : ''}"></div>
+    <h2>${esc(m.label || 'Untitled')}</h2>
+    <div class="muted small">${esc(m.trip)}${m.start ? ` · ${year(m.start)}` : ''} · ${m.type === 'nfc' ? 'Gift tag' : 'Shelf souvenir'}${m.from_name ? ` · from ${esc(m.from_name)}` : ''}</div>
+    <div class="row" style="margin:14px 0">
+      <a class="btn primary" href="/k/${m.id}">Play trip</a>
+      <a class="btn" href="/trip/${m.trip_id}">Open trip</a>
+      <button data-photo>${m.photo ? 'Change photo' : 'Add photo'}</button>
+    </div>
+    <h3>Groups</h3>
+    ${data.groups.length ? data.groups.map(g => `<label class="opt" style="margin:0;color:var(--ink);font-size:15px"><input type="checkbox" data-g="${g.id}" ${m.groups.includes(g.id) ? 'checked' : ''}><span>${esc(g.name)}</span></label>`).join('') : '<p class="muted small">No groups yet.</p>'}
+    <div class="opt" data-newg><b style="color:var(--accent)">+ New group</b></div>
+    <p><button data-close>Done</button></p>`, async (e, close) => {
+    if (e.target.closest('[data-photo]')) { pickPhoto(m.id, close); return; }
+    if (e.target.closest('[data-newg]')) { close(); await newGroup([m.id]); load(); return; }
+  }, async (e) => {
+    if (e.target.matches('input[data-g]')) {
+      const ids = [...e.currentTarget.querySelectorAll('input[data-g]:checked')].map(i => i.dataset.g);
+      await api(`/api/keys/${m.id}/groups`, { method: 'PUT', body: { group_ids: ids } });
+      m.groups = ids; data = await api('/api/shelf'); render();
+    }
+  });
+}
+
+function pickPhoto(id, close) {
+  const inp = $('#photoInput');
+  inp.onchange = async () => {
+    const f = inp.files[0]; inp.value = '';
+    if (!f) return;
+    const fd = new FormData(); fd.append('photo', f);
+    try { await api(`/api/keys/${id}/photo`, { method: 'POST', body: fd }); toast('Photo saved'); close(); load(); }
+    catch (err) { toast(err.message); }
+  };
+  inp.click();
+}
+
+function openSheet(html, onClick, onChange) {
+  const s = document.createElement('div');
+  s.className = 'sheet';
+  s.innerHTML = `<div class="body">${html}</div>`;
+  const close = () => s.remove();
+  s.addEventListener('click', e => { if (e.target === s || e.target.closest('[data-close]')) return close(); onClick?.(e, close); });
+  if (onChange) s.querySelector('.body').addEventListener('change', onChange);
+  document.body.appendChild(s);
+}
+
+load().catch(e => { toast(e.message); if (/Sign in/.test(e.message)) location.href = '/'; });
+</script>
+</body>
+</html>

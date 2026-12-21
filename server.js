@@ -39,7 +39,11 @@ CREATE TABLE IF NOT EXISTS replies (
   id INTEGER PRIMARY KEY AUTOINCREMENT, key_id TEXT NOT NULL, name TEXT, text TEXT, created_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS groups (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS group_members (group_id TEXT NOT NULL, key_id TEXT NOT NULL, PRIMARY KEY (group_id, key_id));
 `);
+// Mementos can have their own photo (taken when the camera learns it, or uploaded).
+if (!db.prepare("SELECT 1 FROM pragma_table_info('keys') WHERE name='photo'").get()) db.exec('ALTER TABLE keys ADD COLUMN photo INTEGER DEFAULT 0');
 
 const id = (n = 10) => {
   const abc = 'abcdefghijkmnpqrstuvwxyz23456789';
@@ -103,7 +107,7 @@ app.get('/api/trips/:id', requireOwner, (req, res) => {
   const t = tripOut(db.prepare('SELECT * FROM trips WHERE id=?').get(req.params.id));
   if (!t) return res.status(404).json({ error: 'Not found' });
   t.photos = tripPhotos(t.id, false);
-  t.keys = db.prepare('SELECT id,type,label,from_name,message,created_at, embeddings IS NOT NULL AS enrolled FROM keys WHERE trip_id=? ORDER BY created_at').all(t.id);
+  t.keys = db.prepare('SELECT id,type,label,from_name,message,created_at,photo, embeddings IS NOT NULL AS enrolled FROM keys WHERE trip_id=? ORDER BY created_at').all(t.id);
   for (const k of t.keys) k.replies = db.prepare('SELECT name,text,created_at FROM replies WHERE key_id=? ORDER BY created_at DESC').all(k.id);
   res.json(t);
 });
@@ -118,9 +122,7 @@ app.patch('/api/trips/:id', requireOwner, (req, res) => {
 });
 app.delete('/api/trips/:id', requireOwner, (req, res) => {
   for (const p of db.prepare('SELECT id FROM photos WHERE trip_id=?').all(req.params.id)) removePhotoFiles(p.id);
-  const keyIds = db.prepare('SELECT id FROM keys WHERE trip_id=?').all(req.params.id).map(k => k.id);
-  for (const k of keyIds) db.prepare('DELETE FROM replies WHERE key_id=?').run(k);
-  db.prepare('DELETE FROM keys WHERE trip_id=?').run(req.params.id);
+  for (const k of db.prepare('SELECT id FROM keys WHERE trip_id=?').all(req.params.id)) removeKey(k.id);
   db.prepare('DELETE FROM photos WHERE trip_id=?').run(req.params.id);
   db.prepare('DELETE FROM trips WHERE id=?').run(req.params.id);
   res.json({ ok: true });
@@ -249,9 +251,83 @@ app.patch('/api/keys/:id', requireOwner, (req, res) => {
   db.prepare('UPDATE keys SET label=?, from_name=?, message=? WHERE id=?').run(v('label'), v('from_name'), v('message'), k.id);
   res.json({ ok: true });
 });
-app.delete('/api/keys/:id', requireOwner, (req, res) => {
-  db.prepare('DELETE FROM replies WHERE key_id=?').run(req.params.id);
-  db.prepare('DELETE FROM keys WHERE id=?').run(req.params.id);
+function removeKey(kid) {
+  db.prepare('DELETE FROM replies WHERE key_id=?').run(kid);
+  db.prepare('DELETE FROM group_members WHERE key_id=?').run(kid);
+  db.prepare('DELETE FROM keys WHERE id=?').run(kid);
+  fs.rm(path.join(PHOTO_DIR, `m_${kid}.jpg`), { force: true }, () => {});
+}
+app.delete('/api/keys/:id', requireOwner, (req, res) => { removeKey(req.params.id); res.json({ ok: true }); });
+
+// Photo of the memento itself, shown on the shelf.
+app.post('/api/keys/:id/photo', requireOwner, upload.single('photo'), async (req, res) => {
+  const k = db.prepare('SELECT id FROM keys WHERE id=?').get(req.params.id);
+  if (!k || !req.file) { if (req.file) fs.rm(req.file.path, { force: true }, () => {}); return res.status(400).json({ error: 'No photo.' }); }
+  try {
+    await sharp(req.file.path, { failOn: 'none' }).rotate().resize(800, 800, { fit: 'cover' }).jpeg({ quality: 80 }).toFile(path.join(PHOTO_DIR, `m_${k.id}.jpg`));
+    db.prepare('UPDATE keys SET photo=? WHERE id=?').run(Date.now(), k.id);
+    res.json({ ok: true });
+  } catch { res.status(400).json({ error: "Couldn't read that photo." }); }
+  finally { fs.rm(req.file.path, { force: true }, () => {}); }
+});
+app.get('/memento/:file', (req, res) => {
+  const m = /^m_([a-z0-9]{8})\.jpg$/.exec(req.params.file);
+  if (!m) return res.sendStatus(404);
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(path.join(PHOTO_DIR, req.params.file), err => err && !res.headersSent && res.sendStatus(404));
+});
+
+// ----- Shelf: every memento in one place, and groups of them -----
+app.get('/api/shelf', requireOwner, (req, res) => {
+  const mementos = db.prepare(`
+    SELECT k.id, k.type, k.label, k.from_name, k.photo, k.created_at, k.embeddings IS NOT NULL AS enrolled,
+           t.id AS trip_id, t.title AS trip, t.recap, t.cover_photo
+    FROM keys k JOIN trips t ON t.id = k.trip_id ORDER BY k.created_at DESC`).all().map(m => {
+    const recap = JSON.parse(m.recap || '{}');
+    const cover = m.cover_photo || db.prepare('SELECT id FROM photos WHERE trip_id=? AND guest_safe=1 ORDER BY taken_at LIMIT 1').get(m.trip_id)?.id || null;
+    const groups = db.prepare('SELECT group_id FROM group_members WHERE key_id=?').all(m.id).map(g => g.group_id);
+    return { id: m.id, type: m.type, label: m.label, from_name: m.from_name, enrolled: !!m.enrolled, trip_id: m.trip_id, trip: m.trip,
+      start: recap.start || null, photo: m.photo ? `/memento/m_${m.id}.jpg?v=${m.photo}` : null, cover: cover ? `/media/${cover}_t.jpg` : null, groups };
+  });
+  const groups = db.prepare('SELECT g.id, g.name, COUNT(m.key_id) AS count FROM groups g LEFT JOIN group_members m ON m.group_id=g.id GROUP BY g.id ORDER BY g.name COLLATE NOCASE').all();
+  res.json({ mementos, groups });
+});
+app.post('/api/groups', requireOwner, (req, res) => {
+  const name = String(req.body.name || '').trim().slice(0, 60);
+  if (!name) return res.status(400).json({ error: 'Name the group.' });
+  const gid = id(8);
+  db.prepare('INSERT INTO groups(id,name,created_at) VALUES(?,?,?)').run(gid, name, Date.now());
+  const add = db.prepare('INSERT OR IGNORE INTO group_members(group_id,key_id) SELECT ?, id FROM keys WHERE id=?');
+  for (const k of (Array.isArray(req.body.key_ids) ? req.body.key_ids : [])) add.run(gid, String(k));
+  res.json({ id: gid });
+});
+app.patch('/api/groups/:id', requireOwner, (req, res) => {
+  const name = String(req.body.name || '').trim().slice(0, 60);
+  if (!name) return res.status(400).json({ error: 'Name the group.' });
+  db.prepare('UPDATE groups SET name=? WHERE id=?').run(name, req.params.id);
+  res.json({ ok: true });
+});
+app.delete('/api/groups/:id', requireOwner, (req, res) => {
+  db.prepare('DELETE FROM group_members WHERE group_id=?').run(req.params.id);
+  db.prepare('DELETE FROM groups WHERE id=?').run(req.params.id);
+  res.json({ ok: true });
+});
+// Add or remove several mementos at once.
+app.post('/api/groups/:id/members', requireOwner, (req, res) => {
+  if (!db.prepare('SELECT 1 FROM groups WHERE id=?').get(req.params.id)) return res.status(404).json({ error: 'Not found' });
+  const ids = (Array.isArray(req.body.key_ids) ? req.body.key_ids : []).map(String);
+  const stmt = req.body.remove
+    ? db.prepare('DELETE FROM group_members WHERE group_id=? AND key_id=?')
+    : db.prepare('INSERT OR IGNORE INTO group_members(group_id,key_id) SELECT ?, id FROM keys WHERE id=?');
+  for (const k of ids) stmt.run(req.params.id, k);
+  res.json({ ok: true });
+});
+// Set exactly which groups one memento is in.
+app.put('/api/keys/:id/groups', requireOwner, (req, res) => {
+  const kid = req.params.id;
+  db.prepare('DELETE FROM group_members WHERE key_id=?').run(kid);
+  const add = db.prepare('INSERT OR IGNORE INTO group_members(group_id,key_id) SELECT id, ? FROM groups WHERE id=?');
+  for (const g of (Array.isArray(req.body.group_ids) ? req.body.group_ids : [])) add.run(kid, String(g));
   res.json({ ok: true });
 });
 app.post('/api/keys/:id/embeddings', requireOwner, (req, res) => {
@@ -279,7 +355,7 @@ app.put('/api/home', requireOwner, (req, res) => {
 // ----- Development only: wipe every trip, photo, memento, reply and setting. Remove before launch. -----
 app.post('/api/wipe', requireOwner, (req, res) => {
   if (req.body.confirm !== 'WIPE') return res.status(400).json({ error: 'Type WIPE to confirm.' });
-  db.exec('DELETE FROM replies; DELETE FROM keys; DELETE FROM photos; DELETE FROM trips; DELETE FROM settings;');
+  db.exec('DELETE FROM replies; DELETE FROM group_members; DELETE FROM groups; DELETE FROM keys; DELETE FROM photos; DELETE FROM trips; DELETE FROM settings;');
   for (const f of fs.readdirSync(PHOTO_DIR)) fs.rmSync(path.join(PHOTO_DIR, f), { force: true });
   geoCache.clear();
   res.json({ ok: true });
@@ -317,6 +393,7 @@ app.get('/k/:code', page('play.html'));          // the URL written to an NFC ta
 app.get('/play/:trip', page('play.html'));
 app.get('/trip/:id', page('trip.html'));
 app.get('/scan', page('scan.html'));
+app.get('/shelf', page('shelf.html'));
 app.get('/healthz', (req, res) => res.send('ok'));
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
 
