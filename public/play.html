@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Memento</title>
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
@@ -66,7 +66,7 @@ async function init() {
 
 function render(s) {
   const r = data.recap || {}, k = data.key;
-  const cover = data.photos[0] ? `<div class="blur" style="background-image:url('/media/${data.photos[0].id}.jpg')"></div>` : '';
+  const cover = data.photos[0] ? `<div class="blur" style="background-image:url('${data.photos[0].url}')"></div>` : '';
   if (s.type === 'intro') return `${cover}<div class="panel">
       <h1>${esc(data.title)}</h1>
       <div class="sub">${esc(data.subtitle || '')}${data.subtitle && r.start ? ' · ' : ''}${esc(dateRange(r.start, r.end))}</div>
@@ -78,7 +78,7 @@ function render(s) {
   if (s.type === 'photo') {
     const portrait = s.p.h > s.p.w, screenPortrait = innerHeight > innerWidth;
     const when = s.p.taken_at ? new Date(s.p.taken_at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : '';
-    return `<div class="blur" style="background-image:url('/media/${s.p.id}_t.jpg')"></div><div class="photo ${portrait === screenPortrait ? 'fill' : ''}" style="background-image:url('/media/${s.p.id}.jpg')"></div>${when ? `<div class="when">${esc(when)}</div>` : ''}`;
+    return `<div class="blur" style="background-image:url('${s.p.thumb}')"></div><div class="photo ${portrait === screenPortrait ? 'fill' : ''}" style="background-image:url('${s.p.url}')"></div>${when ? `<div class="when">${esc(when)}</div>` : ''}`;
   }
   return `${cover}<div class="panel end">
       <h1 style="font-size:36px">${esc(data.title)}</h1>
@@ -103,7 +103,7 @@ function show(n) {
   if (old) { old.classList.remove('on'); setTimeout(() => old.remove(), 1300); }
   [...$('#dots').children].forEach((d, j) => d.classList.toggle('done', j <= i));
   const next = slides[i + 1];
-  if (next?.type === 'photo') new Image().src = `/media/${next.p.id}.jpg`;
+  if (next?.type === 'photo') new Image().src = next.p.url;
   if (slides[i].type === 'intro' && data.recap?.route?.length) setTimeout(() => drawMap(el.querySelector('#map')), 50);
   if (slides[i].type === 'end') wireEnd(el);
   if (!paused && slides[i].ms) timer = setTimeout(() => show(i + 1), slides[i].ms);

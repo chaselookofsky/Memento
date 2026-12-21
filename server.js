@@ -66,10 +66,33 @@ const requireOwner = (req, res, next) => isOwner(req) ? next() : res.status(401)
 
 // ---------- App ----------
 const app = express();
+app.set('trust proxy', 1); // Render sits in front of the app; use the visitor's real IP for rate limits
 app.use(express.json({ limit: '5mb' }));
+// Don't tell other sites (map tiles, fonts, CDNs) which page a visitor came from: that page address is a private gift link.
+app.use((req, res, next) => {
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=()');
+  if (req.headers['x-forwarded-proto'] === 'https') res.setHeader('Strict-Transport-Security', 'max-age=15552000');
+  next();
+});
+app.get('/robots.txt', (req, res) => res.type('text/plain').send('User-agent: *\nDisallow: /\n'));
+
+// Simple in-memory rate limits (one server instance).
+const hits = new Map();
+function limited(bucket, key, max, windowMs) {
+  const k = bucket + ':' + key, now = Date.now();
+  const arr = (hits.get(k) || []).filter(t => now - t < windowMs);
+  arr.push(now); hits.set(k, arr);
+  return arr.length > max;
+}
+setInterval(() => { const now = Date.now(); for (const [k, a] of hits) if (!a.length || now - a[a.length - 1] > 3600e3) hits.delete(k); }, 600e3).unref();
 const upload = multer({ dest: path.join(DATA_DIR, 'tmp'), limits: { fileSize: 40 * 1024 * 1024, files: 60 } });
 
 app.post('/api/login', (req, res) => {
+  if (limited('login', req.ip, 8, 15 * 60e3)) return res.status(429).json({ error: 'Too many attempts. Try again in 15 minutes.' });
   const pw = String(req.body.password || '');
   const ok = pw.length === OWNER_PASSWORD.length && crypto.timingSafeEqual(Buffer.from(pw), Buffer.from(OWNER_PASSWORD));
   if (!ok) return res.status(401).json({ error: 'Wrong password.' });
@@ -161,6 +184,8 @@ app.post('/api/trips/:id/photos', requireOwner, upload.array('photos', 60), asyn
 });
 app.patch('/api/photos/:id', requireOwner, (req, res) => {
   db.prepare('UPDATE photos SET guest_safe=? WHERE id=?').run(req.body.guest_safe ? 1 : 0, req.params.id);
+  const p = db.prepare('SELECT trip_id FROM photos WHERE id=?').get(req.params.id);
+  if (p) refreshRecap(p.trip_id).catch(() => {}); // hidden photos must not shape the guest map or place names
   res.json({ ok: true });
 });
 app.delete('/api/photos/:id', requireOwner, (req, res) => {
@@ -170,13 +195,23 @@ app.delete('/api/photos/:id', requireOwner, (req, res) => {
   if (p) refreshRecap(p.trip_id).catch(() => {});
   res.json({ ok: true });
 });
-// Guests can only load guest-safe photos; the owner can load all.
+// Photos are served to the signed-in owner, or to a guest holding a live memento link for that trip.
+// Guest URLs are signed per memento, so removing a memento cuts off every photo address it handed out.
+const mediaSig = (keyId, photoId) => sign(`media:${keyId}:${photoId}`).slice(0, 24);
+const guestMediaUrl = (keyId, photoId, thumb) => `/media/${photoId}${thumb ? '_t' : ''}.jpg?k=${keyId}&s=${mediaSig(keyId, photoId)}`;
 app.get('/media/:file', (req, res) => {
   const m = /^([a-z0-9]{12})(_t)?\.jpg$/.exec(req.params.file);
   if (!m) return res.sendStatus(404);
-  const p = db.prepare('SELECT guest_safe FROM photos WHERE id=?').get(m[1]);
-  if (!p || (!p.guest_safe && !isOwner(req))) return res.sendStatus(404);
-  res.setHeader('Cache-Control', p.guest_safe ? 'public, max-age=604800' : 'private, max-age=3600');
+  const p = db.prepare('SELECT trip_id, guest_safe FROM photos WHERE id=?').get(m[1]);
+  if (!p) return res.sendStatus(404);
+  let ok = isOwner(req);
+  if (!ok && p.guest_safe && typeof req.query.k === 'string' && typeof req.query.s === 'string') {
+    const k = db.prepare('SELECT trip_id FROM keys WHERE id=?').get(req.query.k);
+    const good = mediaSig(req.query.k, m[1]);
+    ok = !!k && k.trip_id === p.trip_id && req.query.s.length === good.length && crypto.timingSafeEqual(Buffer.from(req.query.s), Buffer.from(good));
+  }
+  if (!ok) return res.sendStatus(404);
+  res.setHeader('Cache-Control', 'private, max-age=86400');
   res.sendFile(path.join(PHOTO_DIR, req.params.file));
 });
 
@@ -206,7 +241,7 @@ async function placeName(lat, lng) {
   } catch { return { city: null, country: null }; }
 }
 async function refreshRecap(tripId) {
-  const photos = tripPhotos(tripId, false);
+  const photos = tripPhotos(tripId, true); // guest-safe photos only, so hidden photos never reveal where or when
   const dated = photos.filter(p => p.taken_at).map(p => p.taken_at);
   const pts = photos.filter(p => p.lat != null && p.lng != null).sort((a, b) => (a.taken_at || 0) - (b.taken_at || 0));
   let km = 0;
@@ -239,7 +274,7 @@ app.post('/api/trips/:id/recap', requireOwner, async (req, res) => res.json(awai
 // ----- Keys: NFC gifts and recognized objects -----
 app.post('/api/trips/:id/keys', requireOwner, (req, res) => {
   const type = req.body.type === 'object' ? 'object' : 'nfc';
-  const kid = id(8);
+  const kid = id(12); // the link on a tag is the key to the trip, so make it unguessable
   db.prepare('INSERT INTO keys(id,trip_id,type,label,from_name,message,created_at) VALUES(?,?,?,?,?,?,?)')
     .run(kid, req.params.id, type, String(req.body.label || '').slice(0, 80), String(req.body.from_name || '').slice(0, 80), String(req.body.message || '').slice(0, 1000), Date.now());
   res.json({ id: kid });
@@ -271,7 +306,7 @@ app.post('/api/keys/:id/photo', requireOwner, upload.single('photo'), async (req
   finally { fs.rm(req.file.path, { force: true }, () => {}); }
 });
 app.get('/memento/:file', (req, res) => {
-  const m = /^m_([a-z0-9]{8})\.jpg$/.exec(req.params.file);
+  const m = /^m_([a-z0-9]{8,12})\.jpg$/.exec(req.params.file);
   if (!m) return res.sendStatus(404);
   res.setHeader('Cache-Control', 'public, max-age=86400');
   res.sendFile(path.join(PHOTO_DIR, req.params.file), err => err && !res.headersSent && res.sendStatus(404));
@@ -362,15 +397,21 @@ app.post('/api/wipe', requireOwner, (req, res) => {
 });
 
 // ----- Public: what a guest or gift recipient sees -----
-function publicTrip(tripId, owner) {
+function publicTrip(tripId, owner, keyId) {
   const t = tripOut(db.prepare('SELECT * FROM trips WHERE id=?').get(tripId));
   if (!t) return null;
-  return { title: t.title, subtitle: t.subtitle, recap: t.recap, photos: tripPhotos(tripId, !owner).map(p => ({ id: p.id, w: p.width, h: p.height, taken_at: p.taken_at })) };
+  return { title: t.title, subtitle: t.subtitle, recap: t.recap, photos: tripPhotos(tripId, !owner).map(p => ({
+    id: p.id, w: p.width, h: p.height, taken_at: p.taken_at,
+    url: keyId ? guestMediaUrl(keyId, p.id, false) : `/media/${p.id}.jpg`,
+    thumb: keyId ? guestMediaUrl(keyId, p.id, true) : `/media/${p.id}_t.jpg`
+  })) };
 }
 app.get('/api/public/key/:code', (req, res) => {
+  if (limited('key', req.ip, 120, 60e3) || (hits.get('keymiss:' + req.ip) || []).filter(t => Date.now() - t < 600e3).length >= 30)
+    return res.status(429).json({ error: 'Too many requests. Try again in a few minutes.' });
   const k = db.prepare('SELECT * FROM keys WHERE id=?').get(req.params.code);
-  if (!k) return res.status(404).json({ error: 'This memento is not linked to a trip.' });
-  const trip = publicTrip(k.trip_id, false);
+  if (!k) { limited('keymiss', req.ip, 1e9, 600e3); return res.status(404).json({ error: 'This memento is not linked to a trip.' }); }
+  const trip = publicTrip(k.trip_id, false, k.id);
   res.json({ ...trip, key: { id: k.id, label: k.label, from_name: k.from_name, message: k.message, type: k.type } });
 });
 app.get('/api/public/trip/:id', requireOwner, (req, res) => {
@@ -396,5 +437,10 @@ app.get('/scan', page('scan.html'));
 app.get('/shelf', page('shelf.html'));
 app.get('/healthz', (req, res) => res.send('ok'));
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
+
+// One-time: rebuild old recaps so hidden photos stop shaping guest maps.
+if (getSetting('recap_version') !== 2) {
+  (async () => { for (const t of db.prepare('SELECT id FROM trips').all()) await refreshRecap(t.id).catch(() => {}); setSetting('recap_version', 2); })();
+}
 
 app.listen(PORT, () => console.log(`Memento running on http://localhost:${PORT}`));
