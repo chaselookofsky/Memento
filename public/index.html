@@ -40,6 +40,12 @@
       <p class="muted small" id="homeText">Camera recognition matches souvenirs registered at your home. Set it while you're at home; update it if you move.</p>
       <button id="setHome">Set this place as home</button>
     </div>
+    <!-- Development only: remove before launch -->
+    <div class="card" style="border-color:#d9a58c">
+      <h3>Wipe all data</h3>
+      <p class="muted small">For testing. Deletes every trip, photo, memento, reply and your home location. Tags already written will stop working.</p>
+      <button id="wipe" style="color:#a3401c;border-color:#d9a58c">Wipe everything</button>
+    </div>
   </section>
 </div>
 <script type="module">
@@ -82,6 +88,13 @@ $('#setHome').onclick = async () => {
   await api('/api/home', { method: 'PUT', body: loc });
   $('#homeText').textContent = 'Home updated.';
   toast('Home location saved');
+};
+$('#wipe').onclick = async () => {
+  const typed = prompt('This permanently deletes all trips, photos, mementos, replies and your home location. It cannot be undone.\n\nType WIPE to confirm.');
+  if (typed === null) return;
+  if (typed.trim().toUpperCase() !== 'WIPE') return toast('Nothing deleted.');
+  try { await api('/api/wipe', { method: 'POST', body: { confirm: 'WIPE' } }); toast('All data wiped'); setTimeout(() => location.reload(), 800); }
+  catch (err) { toast(err.message); }
 };
 init().catch(e => toast(e.message));
 </script>

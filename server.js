@@ -276,6 +276,15 @@ app.put('/api/home', requireOwner, (req, res) => {
   res.json({ ok: true });
 });
 
+// ----- Development only: wipe every trip, photo, memento, reply and setting. Remove before launch. -----
+app.post('/api/wipe', requireOwner, (req, res) => {
+  if (req.body.confirm !== 'WIPE') return res.status(400).json({ error: 'Type WIPE to confirm.' });
+  db.exec('DELETE FROM replies; DELETE FROM keys; DELETE FROM photos; DELETE FROM trips; DELETE FROM settings;');
+  for (const f of fs.readdirSync(PHOTO_DIR)) fs.rmSync(path.join(PHOTO_DIR, f), { force: true });
+  geoCache.clear();
+  res.json({ ok: true });
+});
+
 // ----- Public: what a guest or gift recipient sees -----
 function publicTrip(tripId, owner) {
   const t = tripOut(db.prepare('SELECT * FROM trips WHERE id=?').get(tripId));
