@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trip · Memento</title>
+<link rel="stylesheet" href="/style.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <a class="brand" href="/">← Trips</a>
+    <div class="row">
+      <a class="btn primary" id="playGuest">Play guest view</a>
+      <a class="btn" id="playAll">Full album</a>
+    </div>
+  </div>
+
+  <div class="card">
+    <input id="title" style="font:650 24px Fraunces,serif;border:0;padding:0;background:none" maxlength="120">
+    <input id="subtitle" placeholder="A line for the title card (optional)" style="border:0;padding:4px 0;background:none;color:var(--muted)" maxlength="200">
+    <div class="muted small" id="dates"></div>
+    <div class="stats" id="stats"></div>
+    <div class="muted small" id="places"></div>
+    <div class="row" style="margin-top:10px">
+      <button id="refresh">Rebuild recap</button>
+      <button id="del" style="margin-left:auto">Delete trip</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Photos</h2>
+    <p class="muted small">Add photos straight from your camera roll so the dates and locations come with them. Tap <b>Hide</b> on anything guests shouldn't see.</p>
+    <div class="row">
+      <label class="btn primary" style="margin:0;color:#fff">Add photos<input id="files" type="file" accept="image/*" multiple hidden></label>
+      <span class="muted small" id="upStatus"></span>
+    </div>
+    <div class="progress hide" id="prog" style="margin:10px 0"><div></div></div>
+    <div class="grid" id="grid" style="margin-top:12px"></div>
+  </div>
+
+  <div class="card">
+    <h2>Mementos</h2>
+    <p class="muted small">Every memento opens this trip. Gifts get an NFC tag; souvenirs on your own shelf can be recognized by the camera.</p>
+    <div id="keys"></div>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="addGift">Add a gift tag</button>
+      <button id="addObject">Add a shelf souvenir</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal hide" id="giftModal"><div class="card">
+  <h2 id="giftHead">Gift tag</h2>
+  <label>What is it?</label><input id="gLabel" placeholder="e.g. Tile coaster for Grandma" maxlength="80">
+  <label>From</label><input id="gFrom" placeholder="e.g. Maya and Leo" maxlength="80">
+  <label>Message shown before the photos</label><textarea id="gMsg" maxlength="1000" placeholder="Grandma, we found this in Lisbon and thought of you."></textarea>
+  <div class="row" style="margin-top:12px"><button class="primary" id="gSave">Save</button><button id="gCancel">Cancel</button></div>
+</div></div>
+
+<div class="modal hide" id="objModal"><div class="card">
+  <h2>Teach the camera this souvenir</h2>
+  <label>Name</label><input id="oLabel" placeholder="e.g. Blue rooster on the bookshelf" maxlength="80">
+  <p class="muted small">Fill the dashed box with the souvenir, press Start, then slowly move around it for a few seconds.</p>
+  <div class="aim"><video class="cam" id="oVideo" playsinline muted></video></div>
+  <canvas id="oCanvas" hidden></canvas>
+  <div class="progress" style="margin:10px 0"><div id="oProg"></div></div>
+  <div class="muted small" id="oStatus">Loading the recognition model (about 25 MB, first time only)…</div>
+  <div class="row" style="margin-top:12px"><button class="primary" id="oStart" disabled>Start</button><button id="oCancel">Cancel</button></div>
+</div></div>
+
+<script type="module">
+import { $, api, esc, toast, dateRange, recapStats } from '/common.js';
+const tripId = location.pathname.split('/').pop();
+let trip, editingKey = null;
+
+async function load() {
+  trip = await api(`/api/trips/${tripId}`);
+  document.title = `${trip.title} · Memento`;
+  $('#title').value = trip.title;
+  $('#subtitle').value = trip.subtitle || '';
+  $('#playGuest').href = `/play/${tripId}`;
+  $('#playAll').href = `/play/${tripId}?all=1`;
+  const r = trip.recap;
+  $('#dates').textContent = dateRange(r.start, r.end);
+  $('#stats').innerHTML = recapStats(r);
+  $('#places').textContent = r.places?.length ? r.places.map(p => p.name).join(' · ') + (r.countries?.length ? ` (${r.countries.join(', ')})` : '') : '';
+  $('#grid').innerHTML = trip.photos.map(p => `
+    <div class="ph ${p.guest_safe ? '' : 'hidden'}" style="background-image:url('/media/${p.id}_t.jpg')">
+      <div class="tools">
+        <button data-act="safe" data-id="${p.id}" data-v="${p.guest_safe ? 0 : 1}">${p.guest_safe ? 'Hide' : 'Show'}</button>
+        <button data-act="cover" data-id="${p.id}" title="Use as cover">★</button>
+        <button data-act="del" data-id="${p.id}" title="Delete">✕</button>
+      </div>
+    </div>`).join('');
+  renderKeys();
+}
+
+function renderKeys() {
+  const origin = location.origin;
+  $('#keys').innerHTML = trip.keys.length ? trip.keys.map(k => {
+    const url = `${origin}/k/${k.id}`;
+    return `<div class="key">
+      <div class="row"><span class="tag">${k.type === 'nfc' ? 'Gift tag' : 'Shelf souvenir'}</span><b>${esc(k.label || 'Untitled')}</b></div>
+      ${k.from_name ? `<div class="small muted">From ${esc(k.from_name)}</div>` : ''}
+      ${k.message ? `<div class="small" style="margin:4px 0">“${esc(k.message)}”</div>` : ''}
+      ${k.type === 'nfc' ? `
+        <div class="small muted" style="margin-top:6px">Write this link to an NFC sticker (free app: NFC Tools → Write → Add a record → URL):</div>
+        <div class="row" style="margin-top:4px"><span class="url grow">${esc(url)}</span><button data-act="copy" data-url="${esc(url)}">Copy</button><button data-act="qr" data-url="${esc(url)}">QR backup</button></div>
+        <div class="qr" id="qr-${k.id}"></div>`
+      : `<div class="small ${k.enrolled ? 'muted' : ''}" style="margin-top:6px">${k.enrolled ? 'Camera knows this one.' : 'Not taught yet.'} <a href="#" data-act="teach" data-id="${k.id}">${k.enrolled ? 'Re-teach' : 'Teach the camera'}</a></div>`}
+      <div class="row small" style="margin-top:6px"><a href="/k/${k.id}">Preview</a><a href="#" data-act="edit" data-id="${k.id}">Edit</a><a href="#" data-act="delkey" data-id="${k.id}">Remove</a></div>
+      ${k.replies.map(r => `<div class="reply"><b>${esc(r.name || 'Someone')}</b>: ${esc(r.text)}</div>`).join('')}
+    </div>`;
+  }).join('') : '<p class="muted small">No mementos yet.</p>';
+}
+
+const save = async () => { await api(`/api/trips/${tripId}`, { method: 'PATCH', body: { title: $('#title').value, subtitle: $('#subtitle').value } }); };
+$('#title').onchange = save; $('#subtitle').onchange = save;
+$('#refresh').onclick = async () => { $('#refresh').disabled = true; await api(`/api/trips/${tripId}/recap`, { method: 'POST' }); $('#refresh').disabled = false; load(); };
+$('#del').onclick = async () => {
+  if (!confirm('Delete this trip, its photos and its memento links? Tags already given out will stop working. This cannot be undone.')) return;
+  await api(`/api/trips/${tripId}`, { method: 'DELETE' }); location.href = '/';
+};
+
+// Upload in small batches so a phone on a slow connection keeps moving.
+$('#files').onchange = async e => {
+  const files = [...e.target.files]; e.target.value = '';
+  if (!files.length) return;
+  $('#prog').classList.remove('hide');
+  let done = 0, failed = 0;
+  for (let i = 0; i < files.length; i += 6) {
+    const fd = new FormData();
+    files.slice(i, i + 6).forEach(f => fd.append('photos', f));
+    $('#upStatus').textContent = `Uploading ${Math.min(i + 6, files.length)} of ${files.length}…`;
+    try { const r = await api(`/api/trips/${tripId}/photos`, { method: 'POST', body: fd }); done += r.added; failed += r.failed.length; }
+    catch (err) { failed += Math.min(6, files.length - i); }
+    $('#prog > div').style.width = `${Math.round(Math.min(i + 6, files.length) / files.length * 100)}%`;
+  }
+  $('#upStatus').textContent = `Added ${done} photos${failed ? `, ${failed} couldn't be read` : ''}. Building the recap…`;
+  $('#prog').classList.add('hide');
+  await api(`/api/trips/${tripId}/recap`, { method: 'POST' }).catch(() => {});
+  $('#upStatus').textContent = '';
+  load();
+};
+
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  e.preventDefault();
+  const { act, id, url } = b.dataset;
+  if (act === 'safe') { await api(`/api/photos/${id}`, { method: 'PATCH', body: { guest_safe: b.dataset.v === '1' } }); load(); }
+  if (act === 'cover') { await api(`/api/trips/${tripId}`, { method: 'PATCH', body: { cover_photo: id } }); toast('Cover photo set'); }
+  if (act === 'del' && confirm('Delete this photo?')) { await api(`/api/photos/${id}`, { method: 'DELETE' }); load(); }
+  if (act === 'copy') { await navigator.clipboard.writeText(url); toast('Link copied'); }
+  if (act === 'qr') {
+    const q = qrcode(0, 'M'); q.addData(url); q.make();
+    b.closest('.key').querySelector('.qr').innerHTML = `<div style="margin-top:8px">${q.createSvgTag({ cellSize: 4, margin: 2 })}</div><div class="small muted">Print this on the gift card for phones that can't read NFC.</div>`;
+  }
+  if (act === 'edit') openGift(trip.keys.find(k => k.id === id));
+  if (act === 'delkey' && confirm('Remove this memento? Its tag or link will stop opening the trip.')) { await api(`/api/keys/${id}`, { method: 'DELETE' }); load(); }
+  if (act === 'teach') openObject(id);
+});
+
+// ----- Gift tags -----
+function openGift(k) {
+  editingKey = k || null;
+  $('#giftHead').textContent = k ? 'Edit memento' : 'New gift tag';
+  $('#gLabel').value = k?.label || ''; $('#gFrom').value = k?.from_name || ''; $('#gMsg').value = k?.message || '';
+  $('#giftModal').classList.remove('hide');
+}
+$('#addGift').onclick = () => openGift(null);
+$('#gCancel').onclick = () => $('#giftModal').classList.add('hide');
+$('#gSave').onclick = async () => {
+  const body = { label: $('#gLabel').value, from_name: $('#gFrom').value, message: $('#gMsg').value };
+  if (editingKey) await api(`/api/keys/${editingKey.id}`, { method: 'PATCH', body });
+  else await api(`/api/trips/${tripId}/keys`, { method: 'POST', body: { ...body, type: 'nfc' } });
+  $('#giftModal').classList.add('hide'); load();
+};
+
+// ----- Shelf souvenirs: teach the camera -----
+let stopCam = null, vision = null, teachId = null;
+async function openObject(existingId) {
+  teachId = existingId || null;
+  const k = trip.keys.find(x => x.id === teachId);
+  $('#oLabel').value = k?.label || '';
+  $('#oLabel').disabled = !!k;
+  $('#objModal').classList.remove('hide');
+  $('#oStart').disabled = true; $('#oProg').style.width = '0';
+  $('#oStatus').textContent = 'Loading the recognition model (about 25 MB, first time only)…';
+  try {
+    vision = vision || await import('/vision.js');
+    stopCam = await vision.startCamera($('#oVideo'));
+    await vision.loadModel(p => { $('#oStatus').textContent = `Loading the recognition model… ${p}%`; });
+    $('#oStatus').textContent = 'Ready. Fill the box with the souvenir and press Start.';
+    $('#oStart').disabled = false;
+  } catch (err) {
+    $('#oStatus').textContent = 'Could not start the camera or model: ' + err.message;
+  }
+}
+function closeObject() { stopCam?.(); stopCam = null; $('#objModal').classList.add('hide'); }
+$('#addObject').onclick = () => openObject(null);
+$('#oCancel').onclick = closeObject;
+$('#oStart').onclick = async () => {
+  $('#oStart').disabled = true;
+  const vectors = [], N = 14;
+  for (let i = 0; i < N; i++) {
+    $('#oStatus').textContent = `Capturing view ${i + 1} of ${N}… keep moving slowly around it.`;
+    vectors.push(await vision.embed(vision.grabFrame($('#oVideo'), $('#oCanvas'))));
+    $('#oProg').style.width = `${Math.round((i + 1) / N * 100)}%`;
+    await new Promise(r => setTimeout(r, 250));
+  }
+  try {
+    if (!teachId) teachId = (await api(`/api/trips/${tripId}/keys`, { method: 'POST', body: { type: 'object', label: $('#oLabel').value || 'Souvenir' } })).id;
+    await api(`/api/keys/${teachId}/embeddings`, { method: 'POST', body: { vectors } });
+    toast('Souvenir saved. Try it from Scan a souvenir.');
+    closeObject(); load();
+  } catch (err) { $('#oStatus').textContent = err.message; $('#oStart').disabled = false; }
+};
+
+load().catch(e => { toast(e.message); if (/Sign in/.test(e.message)) location.href = '/'; });
+</script>
+</body>
+</html>

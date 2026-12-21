@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: keepsake
+    runtime: node
+    plan: starter            # persistent disks need a paid instance
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATA_DIR
+        value: /var/data
+      - key: OWNER_PASSWORD   # you choose this in the Render dashboard
+        sync: false
+      - key: CONTACT_EMAIL    # sent to OpenStreetMap when looking up place names
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+    disk:
+      name: keepsake-data
+      mountPath: /var/data   # photos and the database live here and survive deploys
+      sizeGB: 5

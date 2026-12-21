@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memento</title>
+<link rel="stylesheet" href="/style.css">
+<meta name="theme-color" content="#f6f1e8">
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <a class="brand" href="/">Memento</a>
+    <div class="row" id="ownerBar" hidden>
+      <a class="btn primary" href="/scan">Scan a souvenir</a>
+      <button id="logout">Sign out</button>
+    </div>
+  </div>
+
+  <section id="login" class="card hide" style="max-width:380px;margin:40px auto">
+    <h2>Welcome back</h2>
+    <p class="muted">Your souvenirs, linked to the trips they came from.</p>
+    <form id="loginForm">
+      <label for="pw">Password</label>
+      <input id="pw" type="password" autocomplete="current-password" required>
+      <p><button class="primary" type="submit">Sign in</button></p>
+    </form>
+  </section>
+
+  <section id="dash" class="hide">
+    <div class="card">
+      <h2>New trip</h2>
+      <form id="newTrip" class="row">
+        <input class="grow" id="title" placeholder="e.g. Portugal, spring 2027" required maxlength="120">
+        <button class="primary" type="submit">Create</button>
+      </form>
+    </div>
+    <div id="trips" class="trips"></div>
+    <div class="card" style="margin-top:16px">
+      <h3>Home location</h3>
+      <p class="muted small" id="homeText">Camera recognition matches souvenirs registered at your home. Set it while you're at home; update it if you move.</p>
+      <button id="setHome">Set this place as home</button>
+    </div>
+  </section>
+</div>
+<script type="module">
+import { $, api, esc, toast, dateRange, getLocation } from '/common.js';
+
+async function init() {
+  const me = await api('/api/me');
+  if (!me.owner) { $('#login').classList.remove('hide'); return; }
+  $('#ownerBar').hidden = false;
+  $('#dash').classList.remove('hide');
+  if (me.home) $('#homeText').textContent = `Home set ${new Date(me.home.set_at).toLocaleDateString()}. Update it if you move.`;
+  const trips = await api('/api/trips');
+  $('#trips').innerHTML = trips.length ? trips.map(t => `
+    <a class="trip" href="/trip/${t.id}">
+      <div class="cover" style="${t.cover_photo ? `background-image:url('/media/${t.cover_photo}_t.jpg')` : ''}"></div>
+      <div class="meta">
+        <h3>${esc(t.title)}</h3>
+        <div class="muted small">${esc(dateRange(t.recap.start, t.recap.end) || 'No photos yet')}</div>
+        <div class="muted small">${t.photo_count} photos · ${t.key_count} memento${t.key_count === 1 ? '' : 's'}</div>
+      </div>
+    </a>`).join('') : '<p class="muted">No trips yet. Create one above, then add photos.</p>';
+}
+
+$('#loginForm').onsubmit = async e => {
+  e.preventDefault();
+  try { await api('/api/login', { method: 'POST', body: { password: $('#pw').value } }); location.reload(); }
+  catch (err) { toast(err.message); }
+};
+$('#logout').onclick = async () => { await api('/api/logout', { method: 'POST' }); location.reload(); };
+$('#newTrip').onsubmit = async e => {
+  e.preventDefault();
+  const { id } = await api('/api/trips', { method: 'POST', body: { title: $('#title').value } });
+  location.href = `/trip/${id}`;
+};
+$('#setHome').onclick = async () => {
+  $('#setHome').disabled = true;
+  const loc = await getLocation();
+  $('#setHome').disabled = false;
+  if (!loc) return toast('Allow location access to set your home.');
+  await api('/api/home', { method: 'PUT', body: loc });
+  $('#homeText').textContent = 'Home updated.';
+  toast('Home location saved');
+};
+init().catch(e => toast(e.message));
+</script>
+</body>
+</html>

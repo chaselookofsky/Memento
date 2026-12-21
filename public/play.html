@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Memento</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<meta name="theme-color" content="#14110e">
+<style>
+  html, body { background: #14110e; color: #fff; height: 100%; overflow: hidden; }
+  #stage { position: fixed; inset: 0; }
+  .slide { position: absolute; inset: 0; opacity: 0; transition: opacity 1.2s ease; display: grid; place-items: center; }
+  .slide.on { opacity: 1; }
+  .photo { position: absolute; inset: 0; background: center/contain no-repeat; }
+  .photo.fill { background-size: cover; }
+  .slide.on .photo { animation: kb 7s ease-out forwards; }
+  @keyframes kb { from { transform: scale(1.0) translate(0,0); } to { transform: scale(1.07) translate(-1%, -1%); } }
+  .blur { position: absolute; inset: -40px; background: center/cover; filter: blur(30px) brightness(.45); }
+  .panel { position: relative; max-width: 640px; width: calc(100% - 40px); text-align: center; }
+  .panel h1 { font-size: clamp(32px, 7vw, 56px); color: #fff; }
+  .panel .sub { color: #d9cfc2; font-size: 17px; margin-bottom: 14px; }
+  .panel .stats { justify-content: center; }
+  .panel .stat b { color: #fff; } .panel .stat span { color: #bcb1a4; }
+  #map { height: min(38vh, 300px); border-radius: 14px; margin-top: 16px; }
+  .msg { font: 500 clamp(22px, 4.4vw, 32px)/1.35 Fraunces, Georgia, serif; }
+  .from { color: #d9cfc2; margin-top: 14px; font-size: 16px; }
+  .when { position: absolute; left: 16px; bottom: calc(14px + env(safe-area-inset-bottom)); font-size: 13px; color: rgba(255,255,255,.8); text-shadow: 0 1px 4px #000; }
+  #bar { position: fixed; top: calc(10px + env(safe-area-inset-top)); right: 10px; display: flex; gap: 8px; z-index: 10; transition: opacity .4s; }
+  #bar button { background: rgba(20,17,14,.55); color: #fff; border-color: rgba(255,255,255,.25); padding: 7px 12px; }
+  #dots { position: fixed; left: 10px; right: 10px; top: calc(4px + env(safe-area-inset-top)); display: flex; gap: 3px; z-index: 10; }
+  #dots i { flex: 1; height: 2px; background: rgba(255,255,255,.25); border-radius: 2px; }
+  #dots i.done { background: rgba(255,255,255,.85); }
+  .end input, .end textarea { background: rgba(255,255,255,.95); }
+  .err { color: #d9cfc2; text-align: center; padding: 40px; }
+  .idle #bar, .idle #dots { opacity: 0; }
+</style>
+</head>
+<body>
+<div id="dots"></div>
+<div id="bar"><button id="pp">Pause</button><button id="tv">TV</button><button id="fs">Full screen</button></div>
+<div id="stage"></div>
+
+<script type="module">
+import { $, api, esc, dateRange, recapStats, toast } from '/common.js';
+const parts = location.pathname.split('/');
+const isKey = parts[1] === 'k';
+let data, slides = [], i = 0, timer = null, paused = false;
+
+async function init() {
+  try {
+    data = isKey ? await api(`/api/public/key/${parts[2]}`) : await api(`/api/public/trip/${parts[2]}${location.search.includes('all=1') ? '?all=1' : ''}`);
+  } catch (e) {
+    $('#stage').innerHTML = `<div class="err"><h2>${esc(e.message)}</h2><p>If this is your gift, ask the person who gave it to check the link.</p></div>`;
+    $('#bar').hidden = true; return;
+  }
+  document.title = data.title;
+  const k = data.key;
+  slides.push({ type: 'intro', ms: 9000 });
+  if (k?.message) slides.push({ type: 'message', ms: Math.min(14000, 6000 + k.message.length * 60) });
+  for (const p of data.photos) slides.push({ type: 'photo', p, ms: 5500 });
+  slides.push({ type: 'end', ms: 0 });
+  $('#dots').innerHTML = slides.map(() => '<i></i>').join('');
+  show(0);
+}
+
+function render(s) {
+  const r = data.recap || {}, k = data.key;
+  const cover = data.photos[0] ? `<div class="blur" style="background-image:url('/media/${data.photos[0].id}.jpg')"></div>` : '';
+  if (s.type === 'intro') return `${cover}<div class="panel">
+      <h1>${esc(data.title)}</h1>
+      <div class="sub">${esc(data.subtitle || '')}${data.subtitle && r.start ? ' · ' : ''}${esc(dateRange(r.start, r.end))}</div>
+      <div class="stats">${recapStats(r)}</div>
+      ${r.places?.length ? `<div class="sub" style="margin-top:6px">${r.places.map(p => esc(p.name)).join(' · ')}</div>` : ''}
+      ${r.route?.length ? '<div id="map"></div>' : ''}
+    </div>`;
+  if (s.type === 'message') return `${cover}<div class="panel"><div class="msg">“${esc(k.message)}”</div>${k.from_name ? `<div class="from">— ${esc(k.from_name)}</div>` : ''}</div>`;
+  if (s.type === 'photo') {
+    const portrait = s.p.h > s.p.w, screenPortrait = innerHeight > innerWidth;
+    const when = s.p.taken_at ? new Date(s.p.taken_at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : '';
+    return `<div class="blur" style="background-image:url('/media/${s.p.id}_t.jpg')"></div><div class="photo ${portrait === screenPortrait ? 'fill' : ''}" style="background-image:url('/media/${s.p.id}.jpg')"></div>${when ? `<div class="when">${esc(when)}</div>` : ''}`;
+  }
+  return `${cover}<div class="panel end">
+      <h1 style="font-size:36px">${esc(data.title)}</h1>
+      <p><button id="again">Play again</button></p>
+      ${k ? `<div class="card" style="text-align:left;color:var(--ink)">
+        <h3>Send a note back${k.from_name ? ` to ${esc(k.from_name)}` : ''}</h3>
+        <input id="rName" placeholder="Your name" maxlength="60">
+        <textarea id="rText" placeholder="Thank you! I love it." maxlength="600" style="margin-top:8px"></textarea>
+        <p><button class="primary" id="send">Send</button></p></div>` : ''}
+    </div>`;
+}
+
+function show(n) {
+  clearTimeout(timer);
+  i = Math.max(0, Math.min(n, slides.length - 1));
+  const old = $('#stage .slide.on');
+  const el = document.createElement('div');
+  el.className = 'slide';
+  el.innerHTML = render(slides[i]);
+  $('#stage').appendChild(el);
+  requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('on')));
+  if (old) { old.classList.remove('on'); setTimeout(() => old.remove(), 1300); }
+  [...$('#dots').children].forEach((d, j) => d.classList.toggle('done', j <= i));
+  const next = slides[i + 1];
+  if (next?.type === 'photo') new Image().src = `/media/${next.p.id}.jpg`;
+  if (slides[i].type === 'intro' && data.recap?.route?.length) setTimeout(() => drawMap(el.querySelector('#map')), 50);
+  if (slides[i].type === 'end') wireEnd(el);
+  if (!paused && slides[i].ms) timer = setTimeout(() => show(i + 1), slides[i].ms);
+}
+
+function drawMap(node) {
+  if (!node || !window.L) return;
+  const route = data.recap.route;
+  const m = L.map(node, { zoomControl: false, attributionControl: true, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, touchZoom: false, keyboard: false });
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 16, attribution: '© OpenStreetMap' }).addTo(m);
+  const line = L.polyline(route, { color: '#e07a4b', weight: 4 }).addTo(m);
+  (data.recap.places || []).forEach(p => L.circleMarker([p.lat, p.lng], { radius: 6, color: '#fff', fillColor: '#e07a4b', fillOpacity: 1, weight: 2 }).addTo(m).bindTooltip(p.name, { permanent: true, direction: 'top', offset: [0, -6] }));
+  m.fitBounds(line.getBounds(), { padding: [30, 30], maxZoom: 12 });
+}
+
+function wireEnd(el) {
+  el.querySelector('#again')?.addEventListener('click', ev => { ev.stopPropagation(); show(0); });
+  el.querySelector('.card')?.addEventListener('click', ev => ev.stopPropagation());
+  el.querySelector('#send')?.addEventListener('click', async ev => {
+    ev.stopPropagation();
+    try {
+      await api(`/api/public/key/${data.key.id}/reply`, { method: 'POST', body: { name: el.querySelector('#rName').value, text: el.querySelector('#rText').value } });
+      el.querySelector('.card').innerHTML = '<h3>Sent. They\'ll see it next time they open the trip.</h3>';
+    } catch (e) { toast(e.message); }
+  });
+}
+
+// Tap left third = back, right = forward, middle = pause.
+$('#stage').addEventListener('click', e => {
+  if (slides[i]?.type === 'end') return;
+  const x = e.clientX / innerWidth;
+  if (x < .33) show(i - 1); else if (x > .67) show(i + 1); else togglePause();
+});
+function togglePause() { paused = !paused; $('#pp').textContent = paused ? 'Play' : 'Pause'; if (!paused) show(i); else clearTimeout(timer); }
+$('#pp').onclick = e => { e.stopPropagation(); togglePause(); };
+$('#fs').onclick = e => { e.stopPropagation(); (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.())?.catch?.(() => {}); };
+$('#tv').onclick = e => {
+  e.stopPropagation();
+  alert('To show this on a TV:\n\niPhone or iPad: open Control Center → Screen Mirroring → pick your Apple TV or AirPlay TV.\n\nAndroid: swipe down → Cast or Smart View → pick your TV.\n\nComputer: Chrome menu → Cast.');
+};
+document.addEventListener('keydown', e => { if (e.key === 'ArrowRight') show(i + 1); if (e.key === 'ArrowLeft') show(i - 1); if (e.key === ' ') togglePause(); });
+let idle; const wake = () => { document.body.classList.remove('idle'); clearTimeout(idle); idle = setTimeout(() => document.body.classList.add('idle'), 3000); };
+['mousemove', 'touchstart'].forEach(ev => addEventListener(ev, wake)); wake();
+init();
+</script>
+</body>
+</html>
