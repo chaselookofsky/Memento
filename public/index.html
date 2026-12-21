@@ -19,7 +19,7 @@
 
   <section id="auth" class="card hide" style="max-width:400px;margin:30px auto">
     <h2 id="authTitle">Welcome back</h2>
-    <p class="muted">Your souvenirs, linked to the trips they came from.</p>
+    <p class="muted">Your souvenirs, linked to the photos of the moments they came from.</p>
     <form id="authForm">
       <div id="signupFields" class="hide">
         <label for="name">Your name</label><input id="name" autocomplete="name" maxlength="60">
@@ -35,9 +35,9 @@
   <section id="dash" class="hide">
     <p class="muted" id="hello" style="margin-top:-8px"></p>
     <div class="card">
-      <h2>New trip</h2>
+      <h2>New album</h2>
       <form id="newTrip" class="row">
-        <input class="grow" id="title" placeholder="e.g. Portugal, spring 2027" required maxlength="120">
+        <input class="grow" id="title" placeholder="e.g. Portugal 2027, or Emma's wedding" required maxlength="120">
         <button class="primary" type="submit">Create</button>
       </form>
     </div>
@@ -50,7 +50,7 @@
     <!-- Development only: remove before launch -->
     <div class="card hide" id="wipeCard" style="border-color:#d9a58c">
       <h3>Wipe all data</h3>
-      <p class="muted small">For testing. Deletes every trip, photo, memento and group for all accounts. Accounts stay.</p>
+      <p class="muted small">For testing. Deletes every album, photo, memento and group for all accounts. Accounts stay.</p>
       <button id="wipe" style="color:#a3401c;border-color:#d9a58c">Wipe everything</button>
     </div>
   </section>
@@ -84,14 +84,14 @@ async function init() {
   if (me.home) $('#homeText').textContent = `Home set ${new Date(me.home.set_at).toLocaleDateString()}. Update it if you move.`;
   const trips = await api('/api/trips');
   $('#trips').innerHTML = trips.length ? trips.map(t => `
-    <a class="trip" href="/trip/${t.id}">
+    <a class="trip" href="/album/${t.id}">
       <div class="cover" style="${t.cover_photo ? `background-image:url('/media/${t.cover_photo}_t.jpg')` : ''}"></div>
       <div class="meta">
         <h3>${esc(t.title)}</h3>
         <div class="muted small">${esc(dateRange(t.recap.start, t.recap.end) || 'No photos yet')}</div>
         <div class="muted small">${t.photo_count} photos · ${t.memento_count} memento${t.memento_count === 1 ? '' : 's'}</div>
       </div>
-    </a>`).join('') : '<p class="muted">No trips yet. Create one above, then add photos.</p>';
+    </a>`).join('') : '<p class="muted">No albums yet. Create one for a trip, an event or any occasion, then add photos.</p>';
 }
 
 $('#authForm').onsubmit = async e => {
@@ -104,7 +104,7 @@ $('#logout').onclick = async () => { await api('/api/logout', { method: 'POST' }
 $('#newTrip').onsubmit = async e => {
   e.preventDefault();
   const { id } = await api('/api/trips', { method: 'POST', body: { title: $('#title').value } });
-  location.href = `/trip/${id}`;
+  location.href = `/album/${id}`;
 };
 $('#setHome').onclick = async () => {
   $('#setHome').disabled = true;
@@ -116,7 +116,7 @@ $('#setHome').onclick = async () => {
   toast('Home location saved');
 };
 $('#wipe').onclick = async () => {
-  const typed = prompt('This permanently deletes every trip, photo, memento and group for all accounts. It cannot be undone.\n\nType WIPE to confirm.');
+  const typed = prompt('This permanently deletes every album, photo, memento and group for all accounts. It cannot be undone.\n\nType WIPE to confirm.');
   if (typed === null) return;
   if (typed.trim().toUpperCase() !== 'WIPE') return toast('Nothing deleted.');
   try { await api('/api/wipe', { method: 'POST', body: { confirm: 'WIPE' } }); toast('All data wiped'); setTimeout(() => location.reload(), 800); }

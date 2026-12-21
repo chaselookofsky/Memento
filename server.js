@@ -16,6 +16,9 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const SESSION_SECRET = process.env.SESSION_SECRET || 'dev-secret-change-me';
 const CONTACT_EMAIL = process.env.CONTACT_EMAIL || 'memento@example.com';
 const BETA_CODE = (process.env.BETA_CODE || '').trim();   // if set, new accounts need it (or a gift invite)
+const ANTHROPIC_API_KEY = (process.env.ANTHROPIC_API_KEY || '').trim(); // writes each album's opening summary
+const ANTHROPIC_BASE_URL = process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com';
+const SUMMARY_MODEL = process.env.SUMMARY_MODEL || 'claude-haiku-5-5';
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 const PHOTO_DIR = path.join(DATA_DIR, 'photos');
 fs.mkdirSync(PHOTO_DIR, { recursive: true });
@@ -61,6 +64,8 @@ addCol('keys', 'invite_token', 'TEXT');
 addCol('keys', 'claimed_at', 'INTEGER');
 addCol('replies', 'user_id', 'TEXT');
 addCol('groups', 'user_id', 'TEXT');
+addCol('trips', 'summary', 'TEXT');                 // {headline, text, highlights[], source: 'ai'|'auto'|'edited'}
+addCol('trips', 'summary_edited', 'INTEGER DEFAULT 0');
 // NFC gift tags are retired: every memento is now recognized by the camera in the app.
 for (const k of db.prepare("SELECT id FROM keys WHERE type='nfc'").all()) {
   db.prepare('DELETE FROM replies WHERE key_id=?').run(k.id);
@@ -207,7 +212,7 @@ app.get('/api/trips', requireUser, (req, res) => {
 });
 app.post('/api/trips', requireUser, (req, res) => {
   const title = String(req.body.title || '').trim().slice(0, 120);
-  if (!title) return res.status(400).json({ error: 'Give the trip a name.' });
+  if (!title) return res.status(400).json({ error: 'Give the album a name.' });
   const tid = id();
   db.prepare('INSERT INTO trips(id,title,subtitle,created_at,owner_id) VALUES(?,?,?,?,?)').run(tid, title, String(req.body.subtitle || '').slice(0, 200), Date.now(), currentUser(req).id);
   res.json({ id: tid });
@@ -216,6 +221,8 @@ app.get('/api/trips/:id', requireUser, (req, res) => {
   const t = tripOut(myTrip(req, req.params.id));
   if (!t) return res.status(404).json({ error: 'Not found' });
   t.photos = tripPhotos(t.id, false);
+  t.summary = summaryOf(t);
+  t.ai_summaries = !!ANTHROPIC_API_KEY;
   t.mementos = db.prepare(`SELECT k.id, k.label, k.from_name, k.message, k.photo, k.active, k.invite_token, k.claimed_at, k.created_at,
       k.holder_id, k.embeddings IS NOT NULL AS enrolled, u.name AS holder_name, u.email AS holder_email
     FROM keys k LEFT JOIN users u ON u.id=k.holder_id WHERE k.trip_id=? ORDER BY k.created_at`).all(t.id).map(m => ({
@@ -363,11 +370,119 @@ async function refreshRecap(tripId) {
     if (p.country && !recap.countries.includes(p.country)) recap.countries.push(p.country);
   }
   db.prepare('UPDATE trips SET recap=? WHERE id=?').run(JSON.stringify(recap), tripId);
+  scheduleSummary(tripId);
   return recap;
 }
 app.post('/api/trips/:id/recap', requireUser, async (req, res) => {
   if (!myTrip(req, req.params.id)) return res.status(404).json({ error: 'Not found' });
   res.json(await refreshRecap(req.params.id));
+});
+
+// ---------- Album summary: the opening card of every slideshow ----------
+// Written by Claude from the album's facts and a few of its visible photos (hidden photos are never sent).
+// Without an API key, a plain summary is built from the dates and places. The owner can edit either.
+const fmtDay = ms => new Date(ms).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+function albumFacts(tripId) {
+  const t = db.prepare('SELECT * FROM trips WHERE id=?').get(tripId);
+  const recap = JSON.parse(t.recap || '{}');
+  const photos = tripPhotos(tripId, true);
+  const perDay = {};
+  for (const p of photos) if (p.taken_at) { const d = new Date(p.taken_at).toISOString().slice(0, 10); perDay[d] = (perDay[d] || 0) + 1; }
+  const busiest = Object.entries(perDay).sort((a, b) => b[1] - a[1])[0];
+  return { t, recap, photos, facts: {
+    album_name: t.title,
+    dates: recap.start ? (recap.days > 1 ? `${fmtDay(recap.start)} to ${fmtDay(recap.end)}` : fmtDay(recap.start)) : null,
+    days: recap.days || null,
+    places_in_order: (recap.places || []).map(p => p.name),
+    countries: recap.countries || [],
+    distance: recap.km ? `${recap.km} km (${Math.round(recap.km * 0.621)} miles)` : null,
+    photo_count: photos.length,
+    busiest_day: busiest && busiest[1] >= 3 && Object.keys(perDay).length > 1 ? `${fmtDay(Date.parse(busiest[0]))} (${busiest[1]} photos)` : null
+  } };
+}
+function autoSummary({ t, facts }) {
+  const bits = [];
+  if (facts.days > 1) bits.push(`${facts.days} days`);
+  if (facts.places_in_order.length) bits.push(facts.places_in_order.length > 1 ? `from ${facts.places_in_order[0]} to ${facts.places_in_order.at(-1)}` : `in ${facts.places_in_order[0]}`);
+  const text = [bits.length ? bits.join(' ') + '.' : '', facts.dates ? `${facts.dates}.` : ''].filter(Boolean).join(' ');
+  const highlights = [];
+  if (facts.places_in_order.length > 2) highlights.push(`${facts.places_in_order.length} places: ${facts.places_in_order.slice(0, 4).join(', ')}${facts.places_in_order.length > 4 ? '…' : ''}`);
+  if (facts.distance) highlights.push(`${facts.distance} covered`);
+  if (facts.busiest_day) highlights.push(`Busiest day: ${facts.busiest_day}`);
+  if (facts.photo_count) highlights.push(`${facts.photo_count} photos`);
+  return { headline: t.title, text: text || 'Photos and memories.', highlights: highlights.slice(0, 4), source: 'auto' };
+}
+async function aiSummary(ctx) {
+  const { facts, photos } = ctx;
+  // Up to 8 visible photos, spread across the album, as small thumbnails.
+  const pick = photos.length <= 8 ? photos : Array.from({ length: 8 }, (_, i) => photos[Math.floor(i * photos.length / 8)]);
+  const content = [];
+  for (const [i, p] of pick.entries()) {
+    try {
+      const data = fs.readFileSync(path.join(PHOTO_DIR, `${p.id}_t.jpg`)).toString('base64');
+      content.push({ type: 'text', text: `Photo ${i + 1}${p.taken_at ? ` (${fmtDay(p.taken_at)})` : ''}:` });
+      content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } });
+    } catch {}
+  }
+  content.push({ type: 'text', text: `You write the opening card of a photo slideshow. The album may be a trip, an event or any occasion.
+Facts (trust these; anything null is unknown):
+${JSON.stringify(facts, null, 2)}
+
+Write in a warm, plain voice, as if from the person who took the photos. Use only the facts above and what is clearly visible in the photos. Do not invent names, people, events or details you cannot see. No clichés or exclamation marks.
+
+Reply with only this JSON:
+{"headline": "<at most 8 words>", "text": "<1 or 2 sentences, at most 40 words>", "highlights": ["<3 or 4 items, each at most 8 words>"]}` });
+  const r = await fetch(`${ANTHROPIC_BASE_URL}/v1/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model: SUMMARY_MODEL, max_tokens: 400, messages: [{ role: 'user', content }] }),
+    signal: AbortSignal.timeout(45000)
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j?.error?.message || `Summary service error ${r.status}`);
+  const raw = (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
+  const out = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+  const clip = (s, n) => String(s || '').trim().slice(0, n);
+  return { headline: clip(out.headline, 80) || facts.album_name, text: clip(out.text, 300),
+    highlights: (Array.isArray(out.highlights) ? out.highlights : []).map(h => clip(h, 80)).filter(Boolean).slice(0, 4), source: 'ai' };
+}
+async function generateSummary(tripId) {
+  if (!db.prepare('SELECT 1 FROM trips WHERE id=?').get(tripId)) return null;
+  const ctx = albumFacts(tripId);
+  let summary;
+  if (ANTHROPIC_API_KEY && ctx.photos.length) {
+    try { summary = await aiSummary(ctx); } catch (e) { console.error('summary', e.message); }
+  }
+  summary = summary || autoSummary(ctx);
+  summary.at = Date.now();
+  // An owner's edit always wins over a background rewrite.
+  db.prepare('UPDATE trips SET summary=? WHERE id=? AND summary_edited=0').run(JSON.stringify(summary), tripId);
+  return summary;
+}
+// Photos arrive in batches, so wait for a quiet moment before writing the summary.
+const summaryTimers = new Map();
+function scheduleSummary(tripId, ms = 15000) {
+  clearTimeout(summaryTimers.get(tripId));
+  summaryTimers.set(tripId, setTimeout(() => { summaryTimers.delete(tripId); generateSummary(tripId).catch(() => {}); }, ms));
+}
+const summaryOf = t => t.summary ? JSON.parse(t.summary) : null;
+app.put('/api/trips/:id/summary', requireUser, (req, res) => {
+  const t = myTrip(req, req.params.id);
+  if (!t) return res.status(404).json({ error: 'Not found' });
+  const clip = (s, n) => String(s || '').trim().slice(0, n);
+  const summary = { headline: clip(req.body.headline, 80), text: clip(req.body.text, 400),
+    highlights: (Array.isArray(req.body.highlights) ? req.body.highlights : []).map(h => clip(h, 80)).filter(Boolean).slice(0, 6), source: 'edited', at: Date.now() };
+  db.prepare('UPDATE trips SET summary=?, summary_edited=1 WHERE id=?').run(JSON.stringify(summary), t.id);
+  res.json(summary);
+});
+// Rewrite it now (replaces any edits).
+app.post('/api/trips/:id/summary', requireUser, async (req, res) => {
+  const t = myTrip(req, req.params.id);
+  if (!t) return res.status(404).json({ error: 'Not found' });
+  if (limited('summary', currentUser(req).id, 30, 3600e3)) return res.status(429).json({ error: 'Too many rewrites this hour. Try later.' });
+  clearTimeout(summaryTimers.get(t.id));
+  db.prepare('UPDATE trips SET summary_edited=0 WHERE id=?').run(t.id);
+  res.json(await generateSummary(t.id));
 });
 
 // ---------- Mementos ----------
@@ -473,7 +588,7 @@ app.get('/api/mementos/:id/view', requireUser, (req, res) => {
   const t = tripOut(db.prepare('SELECT * FROM trips WHERE id=?').get(m.trip_id));
   const all = owner && req.query.all === '1';
   res.json({
-    title: t.title, subtitle: t.subtitle, recap: t.recap,
+    title: t.title, subtitle: t.subtitle, recap: t.recap, summary: summaryOf(t),
     photos: tripPhotos(t.id, !all).map(p => ({ id: p.id, w: p.width, h: p.height, taken_at: p.taken_at, url: `/media/${p.id}.jpg`, thumb: `/media/${p.id}_t.jpg` })),
     memento: { id: m.id, label: m.label, from_name: m.from_name, message: m.message, can_reply: !owner }
   });
@@ -483,7 +598,7 @@ app.get('/api/trips/:id/view', requireUser, (req, res) => {
   const t = tripOut(myTrip(req, req.params.id));
   if (!t) return res.status(404).json({ error: 'Not found' });
   const all = req.query.all === '1';
-  res.json({ title: t.title, subtitle: t.subtitle, recap: t.recap,
+  res.json({ title: t.title, subtitle: t.subtitle, recap: t.recap, summary: summaryOf(t),
     photos: tripPhotos(t.id, !all).map(p => ({ id: p.id, w: p.width, h: p.height, taken_at: p.taken_at, url: `/media/${p.id}.jpg`, thumb: `/media/${p.id}_t.jpg` })) });
 });
 app.post('/api/mementos/:id/reply', requireUser, (req, res) => {
@@ -596,7 +711,8 @@ app.post('/api/wipe', requireUser, (req, res) => {
 const page = f => (req, res) => res.sendFile(path.join(__dirname, 'public', f));
 app.get('/m/:id', page('play.html'));
 app.get('/play/:trip', page('play.html'));
-app.get('/trip/:id', page('trip.html'));
+app.get('/album/:id', page('album.html'));
+app.get('/trip/:id', (req, res) => res.redirect(`/album/${req.params.id}`));
 app.get('/claim/:token', page('claim.html'));
 app.get('/scan', page('scan.html'));
 app.get('/shelf', page('shelf.html'));
@@ -604,6 +720,10 @@ app.get('/k/:code', (req, res) => res.redirect('/'));   // old NFC links
 app.get('/healthz', (req, res) => res.send('ok'));
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
 
+if (!getSetting('summaries_v1')) {
+  setSetting('summaries_v1', true);
+  for (const t of db.prepare('SELECT id FROM trips WHERE summary IS NULL').all()) scheduleSummary(t.id, 5000);
+}
 if (getSetting('recap_version') !== 2) {
   (async () => { for (const t of db.prepare('SELECT id FROM trips').all()) await refreshRecap(t.id).catch(() => {}); setSetting('recap_version', 2); })();
 }

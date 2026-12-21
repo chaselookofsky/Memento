@@ -22,7 +22,11 @@
   .panel .sub { color: #d9cfc2; font-size: 17px; margin-bottom: 14px; }
   .panel .stats { justify-content: center; }
   .panel .stat b { color: #fff; } .panel .stat span { color: #bcb1a4; }
-  #map { height: min(38vh, 300px); border-radius: 14px; margin-top: 16px; }
+  #map { height: min(26vh, 220px); border-radius: 14px; margin-top: 14px; }
+  .intro { max-height: calc(100dvh - 60px); overflow: hidden; }
+  .lede { font: 500 clamp(17px, 3.6vw, 21px)/1.45 Fraunces, Georgia, serif; color: #f3ece2; margin: 6px 0 10px; }
+  .hl { list-style: none; padding: 0; margin: 0 auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 8px; }
+  .hl li { background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.18); border-radius: 999px; padding: 5px 12px; font-size: 14px; color: #f3ece2; }
   .msg { font: 500 clamp(22px, 4.4vw, 32px)/1.35 Fraunces, Georgia, serif; }
   .from { color: #d9cfc2; margin-top: 14px; font-size: 16px; }
   .when { position: absolute; left: 16px; bottom: calc(14px + env(safe-area-inset-bottom)); font-size: 13px; color: rgba(255,255,255,.8); text-shadow: 0 1px 4px #000; }
@@ -58,7 +62,7 @@ async function init() {
   }
   document.title = data.title;
   const k = data.memento;
-  slides.push({ type: 'intro', ms: 9000 });
+  slides.push({ type: 'intro', ms: 12000 });
   if (k?.message) slides.push({ type: 'message', ms: Math.min(14000, 6000 + k.message.length * 60) });
   for (const p of data.photos) slides.push({ type: 'photo', p, ms: 5500 });
   slides.push({ type: 'end', ms: 0 });
@@ -69,13 +73,16 @@ async function init() {
 function render(s) {
   const r = data.recap || {}, k = data.memento;
   const cover = data.photos[0] ? `<div class="blur" style="background-image:url('${data.photos[0].url}')"></div>` : '';
-  if (s.type === 'intro') return `${cover}<div class="panel">
-      <h1>${esc(data.title)}</h1>
-      <div class="sub">${esc(data.subtitle || '')}${data.subtitle && r.start ? ' · ' : ''}${esc(dateRange(r.start, r.end))}</div>
-      <div class="stats">${recapStats(r)}</div>
-      ${r.places?.length ? `<div class="sub" style="margin-top:6px">${r.places.map(p => esc(p.name)).join(' · ')}</div>` : ''}
+  if (s.type === 'intro') {
+    const sum = data.summary;
+    return `${cover}<div class="panel intro">
+      <h1>${esc(sum?.headline || data.title)}</h1>
+      <div class="sub">${esc(dateRange(r.start, r.end))}${r.places?.length ? ` · ${r.places.map(p => esc(p.name)).join(' · ')}` : ''}</div>
+      ${sum?.text ? `<p class="lede">${esc(sum.text)}</p>` : ''}
+      ${sum?.highlights?.length ? `<ul class="hl">${sum.highlights.map(h => `<li>${esc(h)}</li>`).join('')}</ul>` : `<div class="stats">${recapStats(r)}</div>`}
       ${r.route?.length ? '<div id="map"></div>' : ''}
     </div>`;
+  }
   if (s.type === 'message') return `${cover}<div class="panel"><div class="msg">“${esc(k.message)}”</div>${k.from_name ? `<div class="from">— ${esc(k.from_name)}</div>` : ''}</div>`;
   if (s.type === 'photo') {
     const portrait = s.p.h > s.p.w, screenPortrait = innerHeight > innerWidth;
@@ -128,7 +135,7 @@ function wireEnd(el) {
     ev.stopPropagation();
     try {
       await api(`/api/mementos/${data.memento.id}/reply`, { method: 'POST', body: { text: el.querySelector('#rText').value } });
-      el.querySelector('.card').innerHTML = '<h3>Sent. They\'ll see it next time they open the trip.</h3>';
+      el.querySelector('.card').innerHTML = '<h3>Sent. They\'ll see it next time they open the album.</h3>';
     } catch (e) { toast(e.message); }
   });
 }

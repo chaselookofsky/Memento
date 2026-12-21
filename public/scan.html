@@ -35,7 +35,7 @@ async function main() {
     : near_home === false ? `You're about ${distance_km.toFixed(1)} km from your saved home. Matching against all your mementos anyway.`
     : near_home ? `At home · ${objects.length} memento${objects.length === 1 ? '' : 's'} known.`
     : 'No home location saved yet; set it on the main page.';
-  if (!objects.length) { $('#best').textContent = 'No mementos on your shelf yet.'; $('#hint').innerHTML = 'Open a trip and choose <b>Add a memento</b>, or claim one someone sent you.'; return; }
+  if (!objects.length) { $('#best').textContent = 'No mementos on your shelf yet.'; $('#hint').innerHTML = 'Open an album and choose <b>Add a memento</b>, or claim one someone sent you.'; return; }
 
   await startCamera($('#video'));
   await loadModel(p => { $('#best').textContent = `Loading the recognition model… ${p}%`; });

@@ -35,7 +35,7 @@
 <body>
 <div class="wrap" id="page">
   <div class="top">
-    <a class="brand" href="/">← Trips</a>
+    <a class="brand" href="/">← Albums</a>
     <div class="row"><button id="selectBtn">Select</button></div>
   </div>
   <h1>Shelf</h1>
@@ -68,7 +68,7 @@ async function load() {
 
 const visible = () => filter === 'all' ? data.mementos : data.mementos.filter(m => m.groups.includes(filter));
 const year = ms => ms ? new Date(ms).getFullYear() : '';
-// Skip the year when the trip's name already says it ("Portugal 2027 · 2027").
+// Skip the year when the album's name already says it ("Portugal 2027 · 2027").
 const yr = m => m.start && !String(m.trip).includes(String(year(m.start))) ? ` · ${year(m.start)}` : '';
 
 function render() {
@@ -86,7 +86,7 @@ function render() {
   $('#page').style.paddingBottom = selecting ? '120px' : '';
 
   if (!data.mementos.length) {
-    $('#shelf').innerHTML = `<div class="empty muted" style="grid-column:1/-1">Your shelf is empty. Open a trip and choose <b>Add a memento</b>, or claim one someone sent you.</div>`;
+    $('#shelf').innerHTML = `<div class="empty muted" style="grid-column:1/-1">Your shelf is empty. Open an album and choose <b>Add a memento</b>, or claim one someone sent you.</div>`;
     return;
   }
   if (!list.length) {
@@ -171,10 +171,10 @@ function openDetail(m) {
     <div class="hero" style="${img ? `background-image:url('${img}')` : ''}"></div>
     <h2>${esc(m.label || 'Untitled')}</h2>
     <div class="muted small">${esc(m.trip)}${yr(m)}${m.from ? ` · from ${esc(m.from)}` : ''}</div>
-    ${m.active ? '' : '<p class="small" style="color:#a3401c">The owner has removed access to this trip\'s photos.</p>'}
+    ${m.active ? '' : '<p class="small" style="color:#a3401c">The owner has removed access to this album\'s photos.</p>'}
     <div class="row" style="margin:14px 0">
-      ${m.active ? `<a class="btn primary" href="/m/${m.id}">Play trip</a>` : ''}
-      ${m.trip_id ? `<a class="btn" href="/trip/${m.trip_id}">Open trip</a>` : ''}
+      ${m.active ? `<a class="btn primary" href="/m/${m.id}">Play album</a>` : ''}
+      ${m.trip_id ? `<a class="btn" href="/album/${m.trip_id}">Open album</a>` : ''}
       ${m.active ? `<button data-photo>${m.photo ? 'Change photo' : 'Add photo'}</button><button data-teach>${m.enrolled ? 'Teach camera here' : 'Teach camera'}</button>` : ''}
     </div>
     <h3>Groups</h3>

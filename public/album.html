@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Trip · Memento</title>
+<title>Album · Memento</title>
 <link rel="stylesheet" href="/style.css">
 <style>
   .mem { display: flex; gap: 12px; border-top: 1px solid var(--line); padding: 14px 0; }
@@ -19,7 +19,7 @@
 <body>
 <div class="wrap">
   <div class="top">
-    <a class="brand" href="/">← Trips</a>
+    <a class="brand" href="/">← Albums</a>
     <div class="row">
       <a class="btn primary" id="playGuest">Preview</a>
       <a class="btn" id="playAll">Full album</a>
@@ -28,19 +28,35 @@
 
   <div class="card">
     <input id="title" style="font:650 24px Fraunces,serif;border:0;padding:0;background:none" maxlength="120">
-    <input id="subtitle" placeholder="A line for the title card (optional)" style="border:0;padding:4px 0;background:none;color:var(--muted)" maxlength="200">
     <div class="muted small" id="dates"></div>
     <div class="stats" id="stats"></div>
     <div class="muted small" id="places"></div>
     <div class="row" style="margin-top:10px">
       <button id="refresh">Rebuild recap</button>
-      <button id="del" style="margin-left:auto">Delete trip</button>
+      <button id="del" style="margin-left:auto">Delete album</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row"><h2 class="grow" style="margin:0">Opening summary</h2><span class="tag" id="sumSource"></span></div>
+    <p class="muted small" id="sumNote" style="margin-top:6px">Shown at the start of every slideshow.</p>
+    <div id="sumView">
+      <h3 id="sumHeadline" style="margin-top:8px"></h3>
+      <p id="sumText" style="margin:4px 0 8px"></p>
+      <ul id="sumHighlights" class="small" style="margin:0;padding-left:18px"></ul>
+      <div class="row" style="margin-top:12px"><button id="sumEdit">Edit</button><button id="sumRewrite">Rewrite</button></div>
+    </div>
+    <div id="sumForm" class="hide">
+      <label>Headline</label><input id="fHeadline" maxlength="80">
+      <label>Summary</label><textarea id="fText" maxlength="400"></textarea>
+      <label>Highlights (one per line)</label><textarea id="fHighlights" maxlength="500"></textarea>
+      <div class="row" style="margin-top:12px"><button class="primary" id="sumSave">Save</button><button id="sumCancel">Cancel</button></div>
     </div>
   </div>
 
   <div class="card">
     <h2>Mementos</h2>
-    <p class="muted small">A memento is a souvenir the camera has learned. Keep it on your shelf, or give it to someone: once they claim it, they can see this trip's photos until you remove their access.</p>
+    <p class="muted small">A memento is a souvenir the camera has learned. Keep it on your shelf, or give it to someone: once they claim it, they can see this album's photos until you remove their access.</p>
     <div id="mems"></div>
     <p><button class="primary" id="addMem">Add a memento</button></p>
   </div>
@@ -84,7 +100,6 @@ async function load() {
   trip = await api(`/api/trips/${tripId}`);
   document.title = `${trip.title} · Memento`;
   $('#title').value = trip.title;
-  $('#subtitle').value = trip.subtitle || '';
   $('#playGuest').href = `/play/${tripId}`;
   $('#playAll').href = `/play/${tripId}?all=1`;
   const r = trip.recap;
@@ -100,7 +115,45 @@ async function load() {
       </div>
     </div>`).join('');
   renderMementos();
+  renderSummary();
 }
+
+function renderSummary() {
+  const s = trip.summary;
+  const src = { ai: 'Written by AI', auto: 'Automatic', edited: 'Edited by you' }[s?.source] || '';
+  $('#sumSource').textContent = src;
+  $('#sumSource').classList.toggle('hide', !src);
+  if (!s) {
+    $('#sumHeadline').textContent = trip.photos.length ? 'Writing your summary…' : 'Add photos and a summary will be written for you.';
+    $('#sumText').textContent = ''; $('#sumHighlights').innerHTML = '';
+    $('#sumEdit').disabled = false;
+    return;
+  }
+  $('#sumHeadline').textContent = s.headline || trip.title;
+  $('#sumText').textContent = s.text || '';
+  $('#sumHighlights').innerHTML = (s.highlights || []).map(h => `<li>${esc(h)}</li>`).join('');
+  $('#sumNote').textContent = trip.ai_summaries
+    ? 'Shown at the start of every slideshow. Written from the dates, places and a few of your visible photos; hidden photos are never used.'
+    : 'Shown at the start of every slideshow. Built from your photos\' dates and places.';
+}
+$('#sumEdit').onclick = () => {
+  const s = trip.summary || {};
+  $('#fHeadline').value = s.headline || trip.title; $('#fText').value = s.text || ''; $('#fHighlights').value = (s.highlights || []).join('\n');
+  $('#sumView').classList.add('hide'); $('#sumForm').classList.remove('hide');
+};
+$('#sumCancel').onclick = () => { $('#sumForm').classList.add('hide'); $('#sumView').classList.remove('hide'); };
+$('#sumSave').onclick = async () => {
+  trip.summary = await api(`/api/trips/${tripId}/summary`, { method: 'PUT', body: {
+    headline: $('#fHeadline').value, text: $('#fText').value, highlights: $('#fHighlights').value.split('\n') } });
+  $('#sumCancel').onclick(); renderSummary(); toast('Summary saved');
+};
+$('#sumRewrite').onclick = async () => {
+  if (trip.summary?.source === 'edited' && !confirm('Rewrite the summary? Your edits will be replaced.')) return;
+  $('#sumRewrite').disabled = true; $('#sumRewrite').textContent = 'Writing…';
+  try { trip.summary = await api(`/api/trips/${tripId}/summary`, { method: 'POST' }); renderSummary(); }
+  catch (err) { toast(err.message); }
+  finally { $('#sumRewrite').disabled = false; $('#sumRewrite').textContent = 'Rewrite'; }
+};
 
 const when = ms => ms ? new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
 function statusLine(m) {
@@ -138,11 +191,11 @@ function renderMementos() {
   }).join('') : '<p class="muted small">No mementos yet.</p>';
 }
 
-const save = async () => { await api(`/api/trips/${tripId}`, { method: 'PATCH', body: { title: $('#title').value, subtitle: $('#subtitle').value } }); };
-$('#title').onchange = save; $('#subtitle').onchange = save;
+const save = async () => { await api(`/api/trips/${tripId}`, { method: 'PATCH', body: { title: $('#title').value } }); };
+$('#title').onchange = save;
 $('#refresh').onclick = async () => { $('#refresh').disabled = true; await api(`/api/trips/${tripId}/recap`, { method: 'POST' }); $('#refresh').disabled = false; load(); };
 $('#del').onclick = async () => {
-  if (!confirm('Delete this trip, its photos and its mementos? Anyone you gave a memento to will lose access. This cannot be undone.')) return;
+  if (!confirm('Delete this album, its photos and its mementos? Anyone you gave a memento to will lose access. This cannot be undone.')) return;
   await api(`/api/trips/${tripId}`, { method: 'DELETE' }); location.href = '/';
 };
 
@@ -163,12 +216,13 @@ $('#files').onchange = async e => {
   $('#prog').classList.add('hide');
   await api(`/api/trips/${tripId}/recap`, { method: 'POST' }).catch(() => {});
   $('#upStatus').textContent = '';
-  load();
+  await load();
+  if (trip.summary?.source !== 'edited') setTimeout(() => load().catch(() => {}), 20000); // pick up the new summary
 };
 
 async function sendInvite(path, label) {
   const url = location.origin + path;
-  const how = await shareLink(url, `A memento for you: ${label || 'from our trip'}`);
+  const how = await shareLink(url, `A memento for you: ${label || 'from our album'}`);
   if (how === 'copied') toast('Invite link copied. Send it to them.', 3500);
 }
 async function teach(mid, replace) {
@@ -200,7 +254,7 @@ document.addEventListener('click', async e => {
     }
     if (act === 'uninvite' && confirm('Cancel this invite? The link will stop working.')) { await api(`/api/mementos/${id}/invite`, { method: 'DELETE' }); load(); }
     if (act === 'keep') { await api(`/api/mementos/${id}/reclaim`, { method: 'POST' }); load(); }
-    if (act === 'revoke' && confirm(`Remove ${m.holder.name}'s access? They'll keep the memento on their shelf but can no longer see this trip's photos. You can restore it later.`)) { await api(`/api/mementos/${id}/access`, { method: 'POST', body: { active: false } }); load(); }
+    if (act === 'revoke' && confirm(`Remove ${m.holder.name}'s access? They'll keep the memento on their shelf but can no longer see this album's photos. You can restore it later.`)) { await api(`/api/mementos/${id}/access`, { method: 'POST', body: { active: false } }); load(); }
     if (act === 'restore') { await api(`/api/mementos/${id}/access`, { method: 'POST', body: { active: true } }); load(); }
     if (act === 'takeback' && confirm(`Take this memento back from ${m.holder.name}? It leaves their shelf and returns to yours, so you can give it to someone else.`)) { await api(`/api/mementos/${id}/reclaim`, { method: 'POST' }); load(); }
     if (act === 'edit') openMemento(m);

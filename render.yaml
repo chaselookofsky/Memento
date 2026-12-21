@@ -19,6 +19,8 @@ services:
         sync: false
       - key: ADMIN_EMAIL      # the account allowed to use "Wipe all data"
         sync: false
+      - key: ANTHROPIC_API_KEY  # writes each album's opening summary; without it a plain summary is used
+        sync: false
       - key: BETA_CODE        # optional: if set, new accounts need this code unless they arrive with a gift invite
         sync: false
     disk:
