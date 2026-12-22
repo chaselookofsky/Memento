@@ -74,6 +74,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS guest_passes (user_id TEXT NOT NULL, key_id 
 // 'travel' is for things you wear or carry (a ring, a watch): private until the holder taps Share nearby,
 // which pins sharing to where their phone is for a set time. home then holds that spot.
 addCol('keys', 'share_until', 'INTEGER');
+// The owner's chosen slideshow order. Photos without one (new uploads, or after "Sort by date") follow by date.
+addCol('photos', 'sort_order', 'INTEGER');
+addCol('trips', 'custom_order', 'INTEGER DEFAULT 0');
 const NEARBY_KM = 0.3;            // how close a guest's phone must be to the holder's home
 const TRAVEL_KM = 0.15;           // how close a friend must be to the holder's phone while sharing nearby
 const GUEST_PASS_MS = 6 * 3600e3; // how long a guest can watch after a successful scan at someone's home
@@ -216,7 +219,8 @@ const mementoRow = mid => db.prepare('SELECT k.*, t.owner_id AS trip_owner FROM 
 
 // ---------- Trips (owner only) ----------
 const tripPhotos = (tripId, guestOnly) => db.prepare(
-  `SELECT id, taken_at, lat, lng, width, height, guest_safe FROM photos WHERE trip_id=? ${guestOnly ? 'AND guest_safe=1' : ''} ORDER BY COALESCE(taken_at, created_at), created_at`
+  `SELECT id, taken_at, lat, lng, width, height, guest_safe FROM photos WHERE trip_id=? ${guestOnly ? 'AND guest_safe=1' : ''}
+   ORDER BY sort_order IS NULL, sort_order, COALESCE(taken_at, created_at), created_at`
 ).all(tripId);
 const tripOut = t => t && { ...t, recap: JSON.parse(t.recap || '{}') };
 const firstPhoto = tripId => db.prepare('SELECT id FROM photos WHERE trip_id=? AND guest_safe=1 ORDER BY taken_at LIMIT 1').get(tripId)?.id || null;
@@ -351,6 +355,27 @@ app.get('/media/:file', (req, res) => {
   if (!access || (access === 'holder' && !p.guest_safe)) return res.sendStatus(404);
   res.setHeader('Cache-Control', 'private, max-age=3600');
   res.sendFile(path.join(PHOTO_DIR, req.params.file));
+});
+
+// Reorder the slideshow. photo_ids lists every photo of the album in the new order.
+app.put('/api/trips/:id/order', requireUser, (req, res) => {
+  const t = myTrip(req, req.params.id);
+  if (!t) return res.status(404).json({ error: 'Not found' });
+  const ids = Array.isArray(req.body.photo_ids) ? req.body.photo_ids.map(String) : [];
+  const have = new Set(db.prepare('SELECT id FROM photos WHERE trip_id=?').all(t.id).map(p => p.id));
+  if (ids.length !== have.size || new Set(ids).size !== ids.length || !ids.every(x => have.has(x)))
+    return res.status(409).json({ error: 'The album changed while you were reordering. Reload and try again.' });
+  const set = db.prepare('UPDATE photos SET sort_order=? WHERE id=?');
+  db.transaction(() => { ids.forEach((pid, k) => set.run(k, pid)); db.prepare('UPDATE trips SET custom_order=1 WHERE id=?').run(t.id); })();
+  res.json({ ok: true });
+});
+// Back to date order.
+app.delete('/api/trips/:id/order', requireUser, (req, res) => {
+  const t = myTrip(req, req.params.id);
+  if (!t) return res.status(404).json({ error: 'Not found' });
+  db.prepare('UPDATE photos SET sort_order=NULL WHERE trip_id=?').run(t.id);
+  db.prepare('UPDATE trips SET custom_order=0 WHERE id=?').run(t.id);
+  res.json({ ok: true });
 });
 
 // ---------- Trip recap: dates, distance, places ----------

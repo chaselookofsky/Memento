@@ -12,6 +12,9 @@
   .status.ok { color: var(--ok); } .status.wait { color: #a5741c; } .status.off { color: #a3401c; }
   .acts { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 14px; }
   .choice { display: flex; gap: 8px; margin-top: 6px; }
+  .drag-ghost { opacity: .35; }
+  .drag-chosen { transform: scale(1.06); box-shadow: 0 10px 24px -8px rgba(60,40,20,.55); z-index: 3; }
+  #grid .ph { cursor: grab; -webkit-touch-callout: none; user-select: none; }
   .choice label { flex: 1; margin: 0; border: 1px solid var(--line); border-radius: 12px; padding: 10px; color: var(--ink); font-size: 14px; cursor: pointer; }
   .choice input { width: auto; margin-right: 6px; accent-color: var(--accent); }
 </style>
@@ -66,7 +69,11 @@
       <span class="muted small" id="upStatus"></span>
     </div>
     <div class="progress hide" id="prog" style="margin:10px 0"><div></div></div>
-    <div class="grid" id="grid" style="margin-top:12px"></div>
+    <div class="row small" id="orderBar" style="margin-top:12px">
+      <span class="muted grow" id="orderHint">Press and hold a photo, then drag it to change the slideshow order.</span>
+      <a href="#" id="byDate" class="hide">Sort by date</a>
+    </div>
+    <div class="grid" id="grid" style="margin-top:8px"></div>
   </div>
 </div>
 
@@ -104,16 +111,47 @@ async function load() {
   $('#stats').innerHTML = recapStats(r);
   $('#places').textContent = r.places?.length ? r.places.map(p => p.name).join(' · ') + (r.countries?.length ? ` (${r.countries.join(', ')})` : '') : '';
   $('#grid').innerHTML = trip.photos.map(p => `
-    <div class="ph ${p.guest_safe ? '' : 'hidden'}" style="background-image:url('/media/${p.id}_t.jpg')">
+    <div class="ph ${p.guest_safe ? '' : 'hidden'}" data-pid="${p.id}" style="background-image:url('/media/${p.id}_t.jpg')">
       <div class="tools">
         <button data-act="safe" data-id="${p.id}" data-v="${p.guest_safe ? 0 : 1}">${p.guest_safe ? 'Hide' : 'Show'}</button>
         <button data-act="cover" data-id="${p.id}" title="Use as cover">★</button>
         <button data-act="del" data-id="${p.id}" title="Delete">✕</button>
       </div>
     </div>`).join('');
+  $('#orderBar').classList.toggle('hide', trip.photos.length < 2);
+  $('#byDate').classList.toggle('hide', !trip.custom_order);
+  $('#orderHint').textContent = trip.custom_order
+    ? 'In your order. New photos go at the end. Press and hold a photo, then drag to move it.'
+    : 'In date order. Press and hold a photo, then drag it to change the slideshow order.';
+  makeSortable();
   renderMementos();
   renderSummary();
 }
+
+// Drag to reorder. On phones a short press-and-hold starts the drag, so scrolling still works.
+let sortable = null;
+async function makeSortable() {
+  if (sortable) return;
+  const { default: Sortable } = await import('/vendor/sortable.js');
+  sortable = Sortable.create($('#grid'), {
+    animation: 160, delay: 220, delayOnTouchOnly: true, touchStartThreshold: 6,
+    forceFallback: true, fallbackTolerance: 4, // same drag behavior with a mouse and a finger, on every browser
+    supportPointer: false, // use touch events on phones, so a press-and-hold drag isn't taken over as page scrolling
+    filter: 'button', preventOnFilter: false, ghostClass: 'drag-ghost', chosenClass: 'drag-chosen',
+    onEnd: async ev => {
+      if (ev.oldIndex === ev.newIndex) return;
+      const ids = [...$('#grid').querySelectorAll('[data-pid]')].map(el => el.dataset.pid);
+      try { await api(`/api/trips/${tripId}/order`, { method: 'PUT', body: { photo_ids: ids } }); trip.custom_order = 1; toast('Order saved'); }
+      catch (err) { toast(err.message, 4000); }
+      load();
+    }
+  });
+}
+$('#byDate').onclick = async e => {
+  e.preventDefault();
+  if (!confirm('Put the photos back in date order? Your custom order will be lost.')) return;
+  await api(`/api/trips/${tripId}/order`, { method: 'DELETE' }); toast('Sorted by date'); load();
+};
 
 function renderSummary() {
   const s = trip.summary;
