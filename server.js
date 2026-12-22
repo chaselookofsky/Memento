@@ -292,14 +292,27 @@ app.post('/api/trips/:id/photos', requireUser, upload.array('photos', 60), async
   const t = myTrip(req, req.params.id);
   if (!t) { for (const f of req.files || []) fs.rm(f.path, { force: true }, () => {}); return res.status(404).json({ error: 'Not found' }); }
   const added = [], failed = [];
-  for (const f of req.files || []) {
+  // Photos shrunk on the phone arrive without their metadata, so the page sends it alongside, in the same order.
+  let sent = [];
+  try { sent = JSON.parse(req.body.meta || '[]'); } catch {}
+  for (const [i, f] of (req.files || []).entries()) {
     try {
       let meta = {};
-      try { meta = (await exifr.parse(f.path, { tiff: true, exif: true, gps: true, xmp: false, icc: false, iptc: false })) || {}; } catch {}
+      const given = sent[i];
+      if (given && typeof given === 'object') {
+        const m = /^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(String(given.taken || ''));
+        // Read the same way as dates taken from the file itself, so old and new photos line up.
+        if (m) meta.DateTimeOriginal = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+        const lat = Number(given.lat), lng = Number(given.lng);
+        if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) { meta.latitude = lat; meta.longitude = lng; }
+      }
+      if (!meta.DateTimeOriginal && meta.latitude == null) {
+        try { meta = (await exifr.parse(f.path, { tiff: true, exif: true, gps: true, xmp: false, icc: false, iptc: false })) || {}; } catch {}
+      }
       const pid = id(12);
       const img = sharp(f.path, { failOn: 'none' }).rotate();
       // Re-encoding strips GPS and camera details from the files people download.
-      const info = await img.clone().resize(2000, 2000, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82, mozjpeg: true }).toFile(path.join(PHOTO_DIR, pid + '.jpg'));
+      const info = await img.clone().resize(2000, 2000, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toFile(path.join(PHOTO_DIR, pid + '.jpg'));
       await img.clone().resize(480, 480, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toFile(path.join(PHOTO_DIR, pid + '_t.jpg'));
       const when = meta.DateTimeOriginal || meta.CreateDate;
       const lat = Number.isFinite(meta.latitude) ? meta.latitude : null;

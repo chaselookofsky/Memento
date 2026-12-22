@@ -200,16 +200,14 @@ $('#files').onchange = async e => {
   const files = [...e.target.files]; e.target.value = '';
   if (!files.length) return;
   $('#prog').classList.remove('hide');
-  let done = 0, failed = 0;
-  for (let i = 0; i < files.length; i += 6) {
-    const fd = new FormData();
-    files.slice(i, i + 6).forEach(f => fd.append('photos', f));
-    $('#upStatus').textContent = `Uploading ${Math.min(i + 6, files.length)} of ${files.length}…`;
-    try { const r = await api(`/api/trips/${tripId}/photos`, { method: 'POST', body: fd }); done += r.added; failed += r.failed.length; }
-    catch { failed += Math.min(6, files.length - i); }
-    $('#prog > div').style.width = `${Math.round(Math.min(i + 6, files.length) / files.length * 100)}%`;
-  }
-  $('#upStatus').textContent = `Added ${done} photos${failed ? `, ${failed} couldn't be read` : ''}. Building the recap…`;
+  const started = Date.now();
+  const { uploadPhotos } = await import('/upload.js');
+  const { added, failed } = await uploadPhotos(`/api/trips/${tripId}/photos`, files, ({ prepared, uploaded, total }) => {
+    $('#upStatus').textContent = uploaded < total ? `Uploading ${uploaded} of ${total}… (${prepared} ready)` : 'Finishing…';
+    $('#prog > div').style.width = `${Math.round((prepared + uploaded) / (2 * total) * 100)}%`;
+  });
+  console.log(`Uploaded ${added} photos in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+  $('#upStatus').textContent = `Added ${added} photos${failed ? `, ${failed} couldn't be read` : ''}. Building the recap…`;
   $('#prog').classList.add('hide');
   await api(`/api/trips/${tripId}/recap`, { method: 'POST' }).catch(() => {});
   $('#upStatus').textContent = '';
