@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Albums · Memento</title>
+<link rel="stylesheet" href="/style.css">
+<meta name="theme-color" content="#f6f1e8">
+</head>
+<body>
+<div class="wrap">
+  <header id="nav" class="top"><a class="brand" href="/">Memento</a></header>
+
+  <section id="auth" class="card hide" style="max-width:400px;margin:30px auto">
+    <h2 id="authTitle">Welcome back</h2>
+    <p class="muted">Your souvenirs, linked to the photos of the moments they came from.</p>
+    <form id="authForm">
+      <div id="signupFields" class="hide">
+        <label for="name">Your name</label><input id="name" autocomplete="name" maxlength="60">
+      </div>
+      <label for="email">Email</label><input id="email" type="email" autocomplete="email" required>
+      <label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" required>
+      <p class="muted small hide" id="pwHint">At least 10 characters.</p>
+      <div id="codeField" class="hide"><label for="code">Invite code</label><input id="code" autocomplete="off"></div>
+      <p><button class="primary" type="submit" id="authBtn">Sign in</button></p>
+    </form>
+    <p class="small muted" id="switchText"></p>
+  </section>
+
+  <section id="dash" class="hide">
+    <h1>Albums</h1>
+    <div class="card">
+      <h2>New album</h2>
+      <form id="newAlbum" class="row">
+        <input class="grow" id="title" placeholder="e.g. Portugal 2027, or Emma's wedding" required maxlength="120">
+        <button class="primary" type="submit">Create</button>
+      </form>
+    </div>
+    <div id="albums" class="trips"></div>
+  </section>
+</div>
+<script type="module">
+import { $, api, esc, toast, dateRange, mountChrome } from '/common.js';
+const params = new URLSearchParams(location.search);
+const next = params.get('next');
+let mode = params.get('signup') ? 'signup' : 'signin', beta = false;
+
+function setMode(m) {
+  mode = m;
+  const up = m === 'signup';
+  $('#authTitle').textContent = up ? 'Create your account' : 'Welcome back';
+  $('#signupFields').classList.toggle('hide', !up);
+  $('#pwHint').classList.toggle('hide', !up);
+  $('#codeField').classList.toggle('hide', !(up && beta));
+  $('#authBtn').textContent = up ? 'Create account' : 'Sign in';
+  $('#pw').autocomplete = up ? 'new-password' : 'current-password';
+  $('#switchText').innerHTML = up ? 'Have an account? <a href="#" id="switch">Sign in</a>' : 'New here? <a href="#" id="switch">Create an account</a>';
+  $('#switch').onclick = e => { e.preventDefault(); setMode(up ? 'signin' : 'signup'); };
+}
+
+async function init() {
+  const me = await api('/api/me');
+  beta = me.beta;
+  if (!me.user) { $('#auth').classList.remove('hide'); setMode(mode); return; }
+  if (next && next.startsWith('/') && !next.startsWith('//')) { location.href = next; return; }
+  mountChrome('albums');
+  $('#dash').classList.remove('hide');
+  const albums = await api('/api/trips');
+  $('#albums').innerHTML = albums.length ? albums.map(t => `
+    <a class="trip" href="/album/${t.id}">
+      <div class="cover" style="${t.cover_photo ? `background-image:url('/media/${t.cover_photo}_t.jpg')` : ''}"></div>
+      <div class="meta">
+        <h3>${esc(t.title)}</h3>
+        <div class="muted small">${esc(dateRange(t.recap.start, t.recap.end) || 'No photos yet')}</div>
+        <div class="muted small">${t.photo_count} photos · ${t.memento_count} memento${t.memento_count === 1 ? '' : 's'}</div>
+      </div>
+    </a>`).join('') : '<p class="muted">No albums yet. Create one for a trip, an event or any occasion, then add photos.</p>';
+}
+
+$('#authForm').onsubmit = async e => {
+  e.preventDefault();
+  const body = { email: $('#email').value, password: $('#pw').value, name: $('#name').value, code: $('#code').value };
+  try { await api(mode === 'signup' ? '/api/signup' : '/api/login', { method: 'POST', body }); location.reload(); }
+  catch (err) { toast(err.message, 4000); }
+};
+$('#newAlbum').onsubmit = async e => {
+  e.preventDefault();
+  const { id } = await api('/api/trips', { method: 'POST', body: { title: $('#title').value } });
+  location.href = `/album/${id}`;
+};
+init().catch(e => toast(e.message));
+</script>
+</body>
+</html>

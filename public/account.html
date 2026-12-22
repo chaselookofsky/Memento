@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Account · Memento</title>
+<link rel="stylesheet" href="/style.css">
+<meta name="theme-color" content="#f6f1e8">
+</head>
+<body>
+<div class="wrap">
+  <header id="nav" class="top"><a class="brand" href="/">Memento</a></header>
+  <h1>Account</h1>
+
+  <div class="card">
+    <h3 id="name"></h3>
+    <div class="muted" id="email"></div>
+    <p><button id="logout">Sign out</button></p>
+  </div>
+
+  <div class="card">
+    <h3>Home location</h3>
+    <p class="muted small" id="homeText">Scanning matches the mementos on your shelf at home. Set it while you're at home; update it if you move.</p>
+    <button id="setHome">Set this place as home</button>
+  </div>
+
+  <!-- Development only: remove before launch -->
+  <div class="card hide" id="wipeCard" style="border-color:#d9a58c">
+    <h3>Wipe all data</h3>
+    <p class="muted small">For testing. Deletes every album, photo, memento and group for all accounts. Accounts stay.</p>
+    <button id="wipe" style="color:#a3401c;border-color:#d9a58c">Wipe everything</button>
+  </div>
+</div>
+<script type="module">
+import { $, api, toast, getLocation, mountChrome, signInUrl } from '/common.js';
+
+async function init() {
+  const me = await api('/api/me');
+  if (!me.user) { location.href = signInUrl(); return; }
+  mountChrome('account');
+  $('#name').textContent = me.user.name;
+  $('#email').textContent = me.user.email;
+  if (me.home) $('#homeText').textContent = `Home set ${new Date(me.home.set_at).toLocaleDateString()}. Scanning matches the mementos on your shelf here. Update it if you move.`;
+  if (me.admin) $('#wipeCard').classList.remove('hide');
+}
+$('#logout').onclick = async () => { await api('/api/logout', { method: 'POST' }); location.href = '/'; };
+$('#setHome').onclick = async () => {
+  $('#setHome').disabled = true;
+  const loc = await getLocation();
+  $('#setHome').disabled = false;
+  if (!loc) return toast('Allow location access to set your home.');
+  await api('/api/home', { method: 'PUT', body: loc });
+  $('#homeText').textContent = 'Home updated.';
+  toast('Home location saved');
+};
+$('#wipe').onclick = async () => {
+  const typed = prompt('This permanently deletes every album, photo, memento and group for all accounts. It cannot be undone.\n\nType WIPE to confirm.');
+  if (typed === null) return;
+  if (typed.trim().toUpperCase() !== 'WIPE') return toast('Nothing deleted.');
+  try { await api('/api/wipe', { method: 'POST', body: { confirm: 'WIPE' } }); toast('All data wiped'); }
+  catch (err) { toast(err.message); }
+};
+init().catch(e => toast(e.message));
+</script>
+</body>
+</html>

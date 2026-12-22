@@ -2,127 +2,243 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Memento</title>
+<title>Memento · Every souvenir has a story</title>
+<meta name="description" content="Point your phone at a souvenir and the photos from where it came from play.">
 <link rel="stylesheet" href="/style.css">
-<meta name="theme-color" content="#f6f1e8">
+<meta name="theme-color" content="#14110e">
+<style>
+  body { background: var(--paper); }
+  /* ----- Hero ----- */
+  .hero { position: relative; min-height: 100svh; display: flex; flex-direction: column; color: #fff; overflow: hidden; background: #14110e; }
+  .hero video, .hero .poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .hero .shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(20,17,14,.55) 0%, rgba(20,17,14,.25) 40%, rgba(20,17,14,.85) 100%); }
+  .hero header { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: calc(14px + env(safe-area-inset-top)) 18px 0; max-width: 1100px; width: 100%; margin: 0 auto; }
+  .hero .brand { color: #fff; }
+  .hero .tabs { background: rgba(255,255,255,.16); }
+  .hero .tabs a { color: #fff; }
+  .hero .ghost { color: #fff; background: rgba(255,255,255,.14); border-color: rgba(255,255,255,.35); }
+  .hero .copy { position: relative; margin: auto auto 0; max-width: 1100px; width: 100%; padding: 0 18px calc(64px + env(safe-area-inset-bottom)); }
+  .hero h1 { font-size: clamp(38px, 8vw, 72px); color: #fff; max-width: 13ch; margin-bottom: 14px; }
+  .hero p.lead { font-size: clamp(17px, 2.4vw, 21px); color: #eee4d8; max-width: 34ch; margin: 0 0 22px; }
+  .hero .cta { display: flex; gap: 10px; flex-wrap: wrap; }
+  .hero .cta .btn { padding: 13px 22px; font-size: 16px; }
+  .scrollcue { position: absolute; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom)); transform: translateX(-50%); color: #d8ccbd; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; }
+  .scrollcue::after { content: ''; display: block; width: 1px; height: 22px; background: #d8ccbd; margin: 6px auto 0; animation: cue 1.8s ease-in-out infinite; transform-origin: top; }
+  @keyframes cue { 0% { transform: scaleY(0); } 50% { transform: scaleY(1); } 100% { transform: scaleY(0); transform-origin: bottom; } }
+  body.has-scanbar .scrollcue { display: none; }
+
+  /* ----- How it works ----- */
+  .how { max-width: 1100px; margin: 0 auto; padding: 72px 18px 40px; }
+  .how > h2 { font-size: clamp(28px, 5vw, 40px); max-width: 18ch; }
+  .how > p { color: var(--muted); max-width: 46ch; }
+  .story { display: grid; grid-template-columns: 1fr; position: relative; }
+  .stage { position: sticky; top: calc(10px + env(safe-area-inset-top)); z-index: 2; display: grid; place-items: center; padding: 10px 0; height: 46svh;
+    background: var(--paper); }
+  .stage::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 28px; background: linear-gradient(var(--paper), rgba(246,241,232,0)); pointer-events: none; }
+  .steps { position: relative; z-index: 1; }
+  /* On phones the mockup sits at the top; step text scrolls up beneath it and slides under its solid backdrop. */
+  .step { min-height: 56svh; display: flex; flex-direction: column; justify-content: center; padding: 20px 4px; opacity: .3; transition: opacity .5s; }
+  .steps { padding-bottom: 20svh; }
+  .step.on { opacity: 1; }
+  .step .num { font: 650 14px Inter, sans-serif; color: var(--accent); letter-spacing: .06em; text-transform: uppercase; margin-bottom: 8px; }
+  .step h3 { font-size: clamp(24px, 4vw, 32px); margin-bottom: 10px; }
+  .step p { color: #4a423a; font-size: 17px; max-width: 40ch; margin: 0; }
+  @media (min-width: 860px) {
+    .story { grid-template-columns: 1fr 1fr; gap: 40px; }
+    .stage { order: 2; height: 100svh; top: 0; background: none; }
+    .stage::after { display: none; }
+    .steps { padding-bottom: 0; }
+    .step { min-height: 90svh; }
+  }
+
+  /* ----- Phone mockup and its screens ----- */
+  .phone { position: relative; height: 100%; max-height: 600px; aspect-ratio: 9/19; border-radius: 38px; background: #1d1915; padding: 9px;
+    box-shadow: 0 30px 60px -28px rgba(50,30,10,.55), inset 0 0 0 2px #3a332c; }
+  .phone::before { content: ''; position: absolute; top: 15px; left: 50%; width: 30%; height: 18px; transform: translateX(-50%); background: #1d1915; border-radius: 99px; z-index: 5; }
+  .screen { position: relative; width: 100%; height: 100%; border-radius: 30px; overflow: hidden; background: var(--paper); }
+  .scr { position: absolute; inset: 0; padding: 40px 12px 12px; opacity: 0; transform: scale(.97); transition: opacity .6s, transform .6s; font-size: 11px; }
+  .scr.on { opacity: 1; transform: none; }
+  .scr .t { font: 650 16px Fraunces, serif; margin-bottom: 4px; }
+  .scr .m { color: var(--muted); font-size: 10px; margin-bottom: 8px; }
+  .ph-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+  .ph-grid i { aspect-ratio: 1; border-radius: 5px; display: block; }
+  .g1 { background: linear-gradient(160deg, #f4a35e, #c4553a 60%, #5b2f4a); }
+  .g2 { background: linear-gradient(200deg, #9fd0e6, #3d84a8 70%, #1e4a63); }
+  .g3 { background: linear-gradient(170deg, #f1dfbf, #d39a63 60%, #8a5a3a); }
+  .g4 { background: linear-gradient(140deg, #cfe2c4, #6c9a5f 60%, #36563a); }
+  .g5 { background: linear-gradient(190deg, #ffd9a8, #e2836a 50%, #6b3f61); }
+  .g6 { background: linear-gradient(150deg, #d9d3ea, #8c80b8 60%, #45406c); }
+  .chip { display: inline-block; background: #efe5d6; color: var(--accent); border-radius: 99px; padding: 3px 8px; font-size: 9px; font-weight: 600; margin: 0 3px 4px 0; }
+  .camv { position: absolute; inset: 0; background: radial-gradient(circle at 50% 70%, #6b5844, #2a221b 70%); }
+  .camv .shelf { position: absolute; left: 0; right: 0; top: 62%; height: 10px; background: linear-gradient(#c99f74, #8a6440); }
+  .orn { position: absolute; left: 50%; top: 46%; width: 74px; height: 74px; margin-left: -37px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #ffd88a, #c98a1e 60%, #7a4c0c); box-shadow: 0 10px 18px -6px rgba(0,0,0,.6); }
+  .orn::before { content: ''; position: absolute; left: 50%; top: -12px; width: 16px; height: 14px; margin-left: -8px; background: #b9a07a; border-radius: 3px; }
+  .orn.small { width: 40px; height: 40px; margin-left: -20px; left: 22%; top: 54%; background: radial-gradient(circle at 35% 30%, #8fd3ff, #2a77b8 60%, #12385c); }
+  .orn.small.r { left: 78%; background: radial-gradient(circle at 35% 30%, #ff9b8a, #c23a2a 60%, #5c140c); }
+  .aimbox { position: absolute; left: 50%; top: 40%; width: 120px; height: 120px; margin: -10px 0 0 -60px; border: 2px dashed rgba(255,255,255,.9); border-radius: 18px; }
+  .scr.on .aimbox { animation: lock 2.4s ease-in-out infinite; }
+  @keyframes lock { 0%, 30% { transform: scale(1.18); opacity: .5; } 55%, 100% { transform: scale(1); opacity: 1; border-color: #9ee09a; } }
+  .bar { position: absolute; left: 14px; right: 14px; bottom: 16px; background: rgba(255,253,248,.95); border-radius: 12px; padding: 8px 10px; font-size: 10px; }
+  .bar b { display: block; font-size: 11px; }
+  .bar .p { height: 4px; background: var(--line); border-radius: 9px; margin-top: 6px; overflow: hidden; }
+  .bar .p::after { content: ''; display: block; height: 100%; width: 0; background: var(--accent); }
+  .scr.on .bar .p::after { animation: fill 2.4s ease-out infinite; }
+  @keyframes fill { to { width: 100%; } }
+  .play { position: absolute; inset: 0; background: #14110e; color: #fff; display: flex; flex-direction: column; justify-content: flex-end; padding: 16px; }
+  .play .bg { position: absolute; inset: 0; }
+  .scr.on .play .bg { animation: kb 6s ease-out infinite alternate; }
+  @keyframes kb { from { transform: scale(1); } to { transform: scale(1.12) translate(-3%, -2%); } }
+  .play .cap { position: relative; font: 650 17px Fraunces, serif; text-shadow: 0 2px 8px rgba(0,0,0,.5); }
+  .play .cap small { display: block; font: 500 10px Inter, sans-serif; opacity: .85; margin-top: 3px; }
+  .dots { position: absolute; top: 40px; left: 14px; right: 14px; display: flex; gap: 3px; }
+  .dots i { flex: 1; height: 2px; background: rgba(255,255,255,.35); border-radius: 2px; }
+  .dots i:first-child { background: #fff; }
+  .card-s { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px; margin-bottom: 8px; }
+  .gift { width: 90px; height: 90px; margin: 4px auto 8px; border-radius: 50%; position: relative; background: radial-gradient(circle at 35% 30%, #ffd88a, #c98a1e 60%, #7a4c0c); }
+  .btn-s { display: block; text-align: center; background: var(--accent); color: #fff; border-radius: 99px; padding: 7px; font-weight: 600; margin-top: 8px; }
+  .row-s { display: flex; gap: 8px; align-items: center; }
+  .pic-s { width: 34px; height: 34px; border-radius: 8px; flex: none; }
+  .okc { color: var(--ok); }
+  .toggle { margin-left: auto; width: 30px; height: 17px; border-radius: 99px; background: var(--ok); position: relative; flex: none; }
+  .toggle::after { content: ''; position: absolute; top: 2px; right: 2px; width: 13px; height: 13px; border-radius: 50%; background: #fff; }
+  .scr.on .toggle { animation: tog 3s ease-in-out infinite; }
+  .scr.on .toggle::after { animation: knob 3s ease-in-out infinite; }
+  @keyframes tog { 0%, 45% { background: var(--ok); } 55%, 100% { background: #c9bfb1; } }
+  @keyframes knob { 0%, 45% { right: 2px; } 55%, 100% { right: 15px; } }
+  .hiddenph { position: relative; }
+  .hiddenph::after { content: 'Private'; position: absolute; inset: 0; display: grid; place-items: center; background: rgba(30,25,20,.6); color: #fff; font-size: 8px; font-weight: 700; border-radius: 5px; }
+
+  /* ----- Closing ----- */
+  .closing { text-align: center; padding: 60px 18px 80px; }
+  body.has-scanbar .closing { padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
+  .closing h2 { font-size: clamp(28px, 5vw, 40px); }
+  .closing p { color: var(--muted); max-width: 40ch; margin: 0 auto 20px; }
+  @media (prefers-reduced-motion: reduce) { .scr, .step { transition: none; } .scr.on * { animation: none !important; } }
+</style>
 </head>
 <body>
-<div class="wrap">
-  <div class="top">
+<section class="hero">
+  <img class="poster" src="/assets/hero.jpg" alt="">
+  <video id="heroVideo" autoplay muted loop playsinline preload="auto" poster="/assets/hero.jpg" aria-hidden="true">
+    <source src="/assets/hero.mp4" type="video/mp4">
+  </video>
+  <div class="shade"></div>
+  <header>
     <a class="brand" href="/">Memento</a>
-    <div class="row hide" id="ownerBar">
-      <a class="btn" href="/shelf">Shelf</a>
-      <a class="btn primary" href="/scan">Scan</a>
-      <button id="logout">Sign out</button>
+    <div id="heroNav"><a class="btn ghost" href="/albums">Sign in</a></div>
+  </header>
+  <div class="copy">
+    <h1>Every souvenir has a story.</h1>
+    <p class="lead">Point your phone at the trinket on your shelf and the photos from where it came from start to play.</p>
+    <div class="cta" id="cta">
+      <a class="btn primary" href="/albums?signup=1">Get started</a>
+      <a class="btn ghost" href="#how">See how it works</a>
     </div>
   </div>
+  <div class="scrollcue">How it works</div>
+</section>
 
-  <section id="auth" class="card hide" style="max-width:400px;margin:30px auto">
-    <h2 id="authTitle">Welcome back</h2>
-    <p class="muted">Your souvenirs, linked to the photos of the moments they came from.</p>
-    <form id="authForm">
-      <div id="signupFields" class="hide">
-        <label for="name">Your name</label><input id="name" autocomplete="name" maxlength="60">
+<section class="how" id="how">
+  <h2>The keepsake becomes the key.</h2>
+  <p>The magnet from Lisbon, the ornament from the Christmas market, the shell from the beach house. Memento links each one to the photos of the moment it came from.</p>
+
+  <div class="story">
+    <div class="stage">
+      <div class="phone"><div class="screen">
+        <div class="scr on" data-s="1">
+          <div class="t">Portugal 2027</div>
+          <div class="m">Apr 2 – 6 · 5 days · 287 km</div>
+          <span class="chip">Lisbon</span><span class="chip">Sintra</span><span class="chip">Porto</span>
+          <div class="ph-grid" style="margin-top:6px"><i class="g1"></i><i class="g2"></i><i class="g3"></i><i class="g4"></i><i class="g5"></i><i class="g6"></i><i class="g2"></i><i class="g3"></i><i class="g1"></i></div>
+          <div class="card-s" style="margin-top:8px"><b style="font:650 12px Fraunces,serif">Lisbon to Porto in five days</b><div class="m" style="margin:2px 0 0">Your opening summary, from the dates and places.</div></div>
+        </div>
+        <div class="scr" data-s="2" style="padding:0">
+          <div class="camv"><div class="shelf"></div><div class="orn small"></div><div class="orn"></div><div class="orn small r"></div><div class="aimbox"></div></div>
+          <div class="bar"><b>Teaching the camera…</b>Move slowly around it<div class="p"></div></div>
+        </div>
+        <div class="scr" data-s="3" style="padding:0">
+          <div class="play"><div class="bg g1"></div><div class="dots"><i></i><i></i><i></i><i></i><i></i></div>
+            <div class="cap">Sunset over the Douro<small>Porto · April 5</small></div></div>
+        </div>
+        <div class="scr" data-s="4">
+          <div class="t" style="text-align:center;margin-top:10px">Maya sent you a memento</div>
+          <div class="gift"></div>
+          <div class="center" style="font:500 12px Fraunces,serif">Gold ornament from Vienna</div>
+          <div class="card-s" style="margin-top:10px">“Grandma, we found this at the Christmas market and thought of you.”</div>
+          <span class="btn-s">Claim it</span>
+        </div>
+        <div class="scr" data-s="5">
+          <div class="t">Mementos</div>
+          <div class="card-s"><div class="row-s"><i class="pic-s" style="background:radial-gradient(circle at 35% 30%,#ffd88a,#c98a1e 60%,#7a4c0c)"></i><div><b>Gold ornament</b><div class="okc" style="font-size:9px">With Grandma</div></div><span class="toggle"></span></div></div>
+          <div class="card-s"><div class="row-s"><i class="pic-s" style="background:radial-gradient(circle at 35% 30%,#8fd3ff,#2a77b8 60%,#12385c)"></i><div><b>Tile coaster</b><div class="okc" style="font-size:9px">On your shelf</div></div></div></div>
+          <div class="m" style="margin-top:10px">Photos</div>
+          <div class="ph-grid"><i class="g4"></i><i class="g5 hiddenph"></i><i class="g6"></i></div>
+        </div>
+      </div></div>
+    </div>
+
+    <div class="steps">
+      <div class="step on" data-s="1">
+        <div class="num">Step 1</div>
+        <h3>Make an album</h3>
+        <p>Add the photos from a trip, a wedding, a holiday. Memento reads their dates and places and writes the opening summary for you.</p>
       </div>
-      <label for="email">Email</label><input id="email" type="email" autocomplete="email" required>
-      <label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" required>
-      <div id="codeField" class="hide"><label for="code">Invite code</label><input id="code" autocomplete="off"></div>
-      <p><button class="primary" type="submit" id="authBtn">Sign in</button></p>
-    </form>
-    <p class="small muted" id="switchText">New here? <a href="#" id="switch">Create an account</a></p>
-  </section>
+      <div class="step" data-s="2">
+        <div class="num">Step 2</div>
+        <h3>Teach the camera your souvenir</h3>
+        <p>Film the object for a few seconds. Now it's a memento, on your shelf and linked to that album. Recognition runs on your phone.</p>
+      </div>
+      <div class="step" data-s="3">
+        <div class="num">Step 3</div>
+        <h3>Point and play</h3>
+        <p>Tap Scan, aim at the souvenir, and the slideshow begins: the route, the places, then the photos. Put it on the TV when friends are over.</p>
+      </div>
+      <div class="step" data-s="4">
+        <div class="num">Step 4</div>
+        <h3>Give it as a gift</h3>
+        <p>Bringing someone a keepsake? Send them an invite. When they claim it, the photos come with it, along with a note from you.</p>
+      </div>
+      <div class="step" data-s="5">
+        <div class="num">Step 5</div>
+        <h3>You decide who sees what</h3>
+        <p>Only people holding a memento can see its album. Hide any photo, and remove or restore someone's access whenever you like.</p>
+      </div>
+    </div>
+  </div>
+</section>
 
-  <section id="dash" class="hide">
-    <p class="muted" id="hello" style="margin-top:-8px"></p>
-    <div class="card">
-      <h2>New album</h2>
-      <form id="newTrip" class="row">
-        <input class="grow" id="title" placeholder="e.g. Portugal 2027, or Emma's wedding" required maxlength="120">
-        <button class="primary" type="submit">Create</button>
-      </form>
-    </div>
-    <div id="trips" class="trips"></div>
-    <div class="card" style="margin-top:16px">
-      <h3>Home location</h3>
-      <p class="muted small" id="homeText">Scanning matches the mementos on your shelf at home. Set it while you're at home; update it if you move.</p>
-      <button id="setHome">Set this place as home</button>
-    </div>
-    <!-- Development only: remove before launch -->
-    <div class="card hide" id="wipeCard" style="border-color:#d9a58c">
-      <h3>Wipe all data</h3>
-      <p class="muted small">For testing. Deletes every album, photo, memento and group for all accounts. Accounts stay.</p>
-      <button id="wipe" style="color:#a3401c;border-color:#d9a58c">Wipe everything</button>
-    </div>
-  </section>
-</div>
+<section class="closing">
+  <h2>Give your shelf something to say.</h2>
+  <p>Start with one album and one souvenir. It takes a few minutes.</p>
+  <a class="btn primary" id="closingCta" href="/albums?signup=1" style="padding:13px 24px;font-size:16px">Get started</a>
+</section>
+
 <script type="module">
-import { $, api, esc, toast, dateRange, getLocation } from '/common.js';
-let mode = 'signin', beta = false;
-const next = new URLSearchParams(location.search).get('next');
+import { api, mountChrome } from '/common.js';
 
-function setMode(m) {
-  mode = m;
-  const up = m === 'signup';
-  $('#authTitle').textContent = up ? 'Create your account' : 'Welcome back';
-  $('#signupFields').classList.toggle('hide', !up);
-  $('#codeField').classList.toggle('hide', !(up && beta));
-  $('#authBtn').textContent = up ? 'Create account' : 'Sign in';
-  $('#pw').autocomplete = up ? 'new-password' : 'current-password';
-  $('#switchText').innerHTML = up ? 'Have an account? <a href="#" id="switch">Sign in</a>' : 'New here? <a href="#" id="switch">Create an account</a>';
-  $('#switch').onclick = e => { e.preventDefault(); setMode(up ? 'signin' : 'signup'); };
-}
+// Signed-in visitors get their tabs and the Scan button instead of sign-up prompts.
+api('/api/me').then(me => {
+  if (!me.user) return;
+  document.getElementById('heroNav').innerHTML = `<nav class="tabs"><a href="/shelf">Shelf</a><a href="/albums">Albums</a><a href="/account">Account</a></nav>`;
+  document.getElementById('cta').innerHTML = `<a class="btn primary" href="/shelf">Open my shelf</a><a class="btn ghost" href="#how">How it works</a>`;
+  const c = document.getElementById('closingCta'); c.href = '/albums'; c.textContent = 'Make an album';
+  mountChrome(null);
+}).catch(() => {});
 
-async function init() {
-  const me = await api('/api/me');
-  beta = me.beta;
-  if (!me.user) { $('#auth').classList.remove('hide'); setMode('signin'); return; }
-  if (next && next.startsWith('/')) { location.href = next; return; }
-  $('#ownerBar').classList.remove('hide');
-  $('#dash').classList.remove('hide');
-  $('#hello').textContent = `Signed in as ${me.user.name}`;
-  if (me.admin) $('#wipeCard').classList.remove('hide');
-  if (me.home) $('#homeText').textContent = `Home set ${new Date(me.home.set_at).toLocaleDateString()}. Update it if you move.`;
-  const trips = await api('/api/trips');
-  $('#trips').innerHTML = trips.length ? trips.map(t => `
-    <a class="trip" href="/album/${t.id}">
-      <div class="cover" style="${t.cover_photo ? `background-image:url('/media/${t.cover_photo}_t.jpg')` : ''}"></div>
-      <div class="meta">
-        <h3>${esc(t.title)}</h3>
-        <div class="muted small">${esc(dateRange(t.recap.start, t.recap.end) || 'No photos yet')}</div>
-        <div class="muted small">${t.photo_count} photos · ${t.memento_count} memento${t.memento_count === 1 ? '' : 's'}</div>
-      </div>
-    </a>`).join('') : '<p class="muted">No albums yet. Create one for a trip, an event or any occasion, then add photos.</p>';
-}
+// Swap the phone's screen as each step scrolls into the middle of the view.
+const steps = [...document.querySelectorAll('.step')], screens = [...document.querySelectorAll('.scr')];
+const show = n => {
+  steps.forEach(s => s.classList.toggle('on', s.dataset.s === n));
+  screens.forEach(s => s.classList.toggle('on', s.dataset.s === n));
+};
+const io = new IntersectionObserver(entries => {
+  for (const e of entries) if (e.isIntersecting) show(e.target.dataset.s);
+}, { rootMargin: innerWidth >= 860 ? '-45% 0px -45% 0px' : '-58% 0px -30% 0px' });
+steps.forEach(s => io.observe(s));
 
-$('#authForm').onsubmit = async e => {
-  e.preventDefault();
-  const body = { email: $('#email').value, password: $('#pw').value, name: $('#name').value, code: $('#code').value };
-  try { await api(mode === 'signup' ? '/api/signup' : '/api/login', { method: 'POST', body }); location.reload(); }
-  catch (err) { toast(err.message, 4000); }
-};
-$('#logout').onclick = async () => { await api('/api/logout', { method: 'POST' }); location.href = '/'; };
-$('#newTrip').onsubmit = async e => {
-  e.preventDefault();
-  const { id } = await api('/api/trips', { method: 'POST', body: { title: $('#title').value } });
-  location.href = `/album/${id}`;
-};
-$('#setHome').onclick = async () => {
-  $('#setHome').disabled = true;
-  const loc = await getLocation();
-  $('#setHome').disabled = false;
-  if (!loc) return toast('Allow location access to set your home.');
-  await api('/api/home', { method: 'PUT', body: loc });
-  $('#homeText').textContent = 'Home updated.';
-  toast('Home location saved');
-};
-$('#wipe').onclick = async () => {
-  const typed = prompt('This permanently deletes every album, photo, memento and group for all accounts. It cannot be undone.\n\nType WIPE to confirm.');
-  if (typed === null) return;
-  if (typed.trim().toUpperCase() !== 'WIPE') return toast('Nothing deleted.');
-  try { await api('/api/wipe', { method: 'POST', body: { confirm: 'WIPE' } }); toast('All data wiped'); setTimeout(() => location.reload(), 800); }
-  catch (err) { toast(err.message); }
-};
-init().catch(e => toast(e.message));
+// Respect reduced motion: keep the still picture instead of the moving video.
+if (matchMedia('(prefers-reduced-motion: reduce)').matches) document.getElementById('heroVideo').remove();
 </script>
 </body>
 </html>

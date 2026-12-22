@@ -7,7 +7,7 @@
 </head>
 <body>
 <div class="wrap" style="max-width:520px">
-  <div class="top"><a class="brand" href="/">← Memento</a></div>
+  <header id="nav" class="top"><a class="brand" href="/">Memento</a></header>
   <h2>Point at a memento</h2>
   <p class="muted small" id="where">Checking your location…</p>
   <div class="aim"><video class="cam" id="video" playsinline muted></video></div>
@@ -19,7 +19,7 @@
   </div>
 </div>
 <script type="module">
-import { $, api, toast, getLocation } from '/common.js';
+import { $, api, toast, getLocation, mountChrome, signInUrl } from '/common.js';
 import { loadModel, startCamera, grabFrame, embed, rank } from '/vision.js';
 
 const MATCH = 0.72;   // similarity needed to count a frame as a match
@@ -28,7 +28,8 @@ const HOLD = 3;       // matching frames in a row before opening the trip
 
 async function main() {
   const me = await api('/api/me');
-  if (!me.user) { location.href = '/?next=/scan'; return; }
+  if (!me.user) { location.href = signInUrl(); return; }
+  mountChrome(null, { scan: false });
   const loc = await getLocation();
   const { objects, near_home, distance_km } = await api('/api/objects' + (loc ? `?lat=${loc.lat}&lng=${loc.lng}` : ''));
   $('#where').textContent = !loc ? 'Location is off, so this matches against all your mementos.'

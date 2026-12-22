@@ -42,3 +42,22 @@ export function getLocation(timeout = 8000) {
     navigator.geolocation.getCurrentPosition(p => res({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }), () => res(null), { enableHighAccuracy: true, timeout, maximumAge: 60000 });
   });
 }
+
+// Shared header (Memento · Shelf · Albums · Account) and the camera-style Scan button at the bottom.
+export function mountChrome(active, { scan = true } = {}) {
+  const nav = document.getElementById('nav');
+  if (nav) {
+    const link = (href, label, key) => `<a href="${href}" class="${active === key ? 'on' : ''}">${label}</a>`;
+    nav.className = 'top navbar';
+    nav.innerHTML = `<a class="brand" href="/">Memento</a>
+      <nav class="tabs">${link('/shelf', 'Shelf', 'shelf')}${link('/albums', 'Albums', 'albums')}${link('/account', 'Account', 'account')}</nav>`;
+  }
+  if (scan && !document.querySelector('.scanbar')) {
+    const bar = document.createElement('div');
+    bar.className = 'scanbar';
+    bar.innerHTML = `<a class="shutter" href="/scan" aria-label="Scan a memento"><span></span></a><div class="shutter-label">Scan memento</div>`;
+    document.body.appendChild(bar);
+    document.body.classList.add('has-scanbar');
+  }
+}
+export const signInUrl = () => '/albums?next=' + encodeURIComponent(location.pathname + location.search);

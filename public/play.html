@@ -56,7 +56,7 @@ async function init() {
     const q = location.search.includes('all=1') ? '?all=1' : '';
     data = isMemento ? await api(`/api/mementos/${parts[2]}/view${q}`) : await api(`/api/trips/${parts[2]}/view${q}`);
   } catch (e) {
-    if (/Sign in/.test(e.message)) { location.href = '/?next=' + encodeURIComponent(location.pathname + location.search); return; }
+    if (/Sign in/.test(e.message)) { location.href = '/albums?next=' + encodeURIComponent(location.pathname + location.search); return; }
     $('#stage').innerHTML = `<div class="err"><h2>${esc(e.message)}</h2><p><a href="/shelf" style="color:#e0b08f">Back to your shelf</a></p></div>`;
     $('#bar').hidden = true; return;
   }

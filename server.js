@@ -716,6 +716,8 @@ app.get('/trip/:id', (req, res) => res.redirect(`/album/${req.params.id}`));
 app.get('/claim/:token', page('claim.html'));
 app.get('/scan', page('scan.html'));
 app.get('/shelf', page('shelf.html'));
+app.get('/albums', page('albums.html'));
+app.get('/account', page('account.html'));
 app.get('/k/:code', (req, res) => res.redirect('/'));   // old NFC links
 app.get('/healthz', (req, res) => res.send('ok'));
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));

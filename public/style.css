@@ -57,3 +57,21 @@ video.cam { display: block; width: 100%; height: min(52dvh, 133vw); border-radiu
 .aim::after { content: ''; position: absolute; inset: 15%; border: 2px dashed rgba(255,255,255,.8); border-radius: 16px; pointer-events: none; }
 .center { text-align: center; }
 .hide { display: none !important; }
+
+/* ----- Header tabs ----- */
+.navbar { position: sticky; top: 0; z-index: 30; background: rgba(246,241,232,.92); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  margin: -20px -16px 16px; padding: calc(12px + env(safe-area-inset-top)) 16px 10px; border-bottom: 1px solid var(--line); flex-wrap: nowrap; }
+.tabs { display: flex; gap: 2px; background: #ece4d6; border-radius: 999px; padding: 3px; }
+.tabs a { text-decoration: none; color: var(--ink); font: 500 14px Inter, sans-serif; padding: 7px 13px; border-radius: 999px; white-space: nowrap; }
+.tabs a.on { background: var(--card); box-shadow: 0 1px 3px rgba(60,40,20,.15); font-weight: 600; }
+
+/* ----- Scan button, laid out like a camera shutter ----- */
+.scanbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 35; display: flex; flex-direction: column; align-items: center;
+  padding: 10px 0 calc(8px + env(safe-area-inset-bottom)); background: linear-gradient(rgba(246,241,232,0), rgba(246,241,232,.96) 38%); pointer-events: none; }
+.shutter { pointer-events: auto; width: 74px; height: 74px; border-radius: 50%; background: #fff; border: 4px solid var(--ink); display: grid; place-items: center;
+  box-shadow: 0 6px 18px -6px rgba(60,40,20,.45); transition: transform .12s; }
+.shutter span { width: 56px; height: 56px; border-radius: 50%; background: var(--accent); transition: transform .12s; }
+.shutter:active { transform: scale(.94); } .shutter:active span { transform: scale(.9); }
+.shutter-label { pointer-events: auto; margin-top: 4px; font: 600 12px Inter, sans-serif; color: var(--ink); letter-spacing: .02em; }
+body.has-scanbar .wrap { padding-bottom: calc(130px + env(safe-area-inset-bottom)); }
+body.hide-scanbar .scanbar { display: none; }

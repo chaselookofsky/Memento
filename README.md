@@ -4,6 +4,9 @@ Travel souvenirs as keys to the trip's photos. Point your phone at a souvenir an
 
 ## How it works
 
+- **Homepage (`/`):** explains Memento with a looping background video (`public/assets/hero.mp4`, drawn with code; replace it with real footage any time, keeping the same file name) and a scroll-through of the five steps.
+- **Navigation:** Shelf, Albums and Account tabs at the top; a camera-style Scan memento button fixed at the bottom of every signed-in page.
+
 - **Accounts:** everyone signs in with email and password. Each person has their own trips, shelf and groups.
 - **Albums:** one per trip, event or occasion. Upload photos from your camera roll; dates and GPS build the recap (days, distance, places, route map). Hide any photo; hidden photos are never shown to anyone else and are left out of the map, places, dates and summary.
 - **Opening summary:** every slideshow starts with a headline, a short summary and highlights, written by Claude from the album's facts and up to 8 visible photo thumbnails. Without an API key, a plain summary is built from dates and places. Owners can edit it or rewrite it; edits are never overwritten automatically.

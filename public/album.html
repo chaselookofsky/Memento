@@ -18,13 +18,8 @@
 </head>
 <body>
 <div class="wrap">
-  <div class="top">
-    <a class="brand" href="/">← Albums</a>
-    <div class="row">
-      <a class="btn primary" id="playGuest">Preview</a>
-      <a class="btn" id="playAll">Full album</a>
-    </div>
-  </div>
+  <header id="nav" class="top"><a class="brand" href="/">Memento</a></header>
+  <p class="small" style="margin:-4px 0 10px"><a href="/albums">← All albums</a></p>
 
   <div class="card">
     <input id="title" style="font:650 24px Fraunces,serif;border:0;padding:0;background:none" maxlength="120">
@@ -32,6 +27,8 @@
     <div class="stats" id="stats"></div>
     <div class="muted small" id="places"></div>
     <div class="row" style="margin-top:10px">
+      <a class="btn primary" id="playGuest">Preview</a>
+      <a class="btn" id="playAll">Full album</a>
       <button id="refresh">Rebuild recap</button>
       <button id="del" style="margin-left:auto">Delete album</button>
     </div>
@@ -91,7 +88,7 @@
 </div></div>
 
 <script type="module">
-import { $, api, esc, toast, dateRange, recapStats } from '/common.js';
+import { $, api, esc, toast, dateRange, recapStats, mountChrome, signInUrl } from '/common.js';
 import { teachObject, shareLink } from '/teach.js';
 const tripId = location.pathname.split('/').pop();
 let trip, editing = null;
@@ -292,7 +289,8 @@ $('#mNext').onclick = async () => {
   if (gift && m?.invite_path) { toast('Now send them the invite', 2500); await sendInvite(m.invite_path, m.label); }
 };
 
-load().catch(e => { toast(e.message); if (/Sign in/.test(e.message)) location.href = '/?next=' + encodeURIComponent(location.pathname); });
+mountChrome('albums');
+load().catch(e => { if (/Sign in/.test(e.message)) location.href = signInUrl(); else toast(e.message); });
 </script>
 </body>
 </html>
