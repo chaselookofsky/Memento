@@ -37,6 +37,7 @@
   <header id="nav" class="top"><a class="brand" href="/">Memento</a></header>
   <div class="row"><h1 class="grow" style="margin:0">Shelf</h1><button id="selectBtn">Select</button></div>
   <p class="muted small" id="count" style="margin-top:-4px"></p>
+  <div id="sharing" style="margin-top:10px"></div>
   <div class="chips" id="chips"></div>
   <div class="groupbar hide" id="groupbar"><a href="#" id="renameGroup">Rename group</a><a href="#" id="deleteGroup">Delete group</a></div>
   <div class="shelf" id="shelf"></div>
@@ -60,7 +61,7 @@ const selected = new Set();
 async function load() {
   data = await api('/api/shelf');
   if (filter !== 'all' && !data.groups.some(g => g.id === filter)) filter = 'all';
-  render();
+  render(); renderSharing();
 }
 
 const visible = () => filter === 'all' ? data.mementos : data.mementos.filter(m => m.groups.includes(filter));
@@ -98,7 +99,9 @@ function render() {
       <div class="ledge"></div>
       <div class="check">${selected.has(m.id) ? '✓' : ''}</div>
       <div class="name">${esc(m.label || 'Untitled')}</div>
-      ${m.visibility === 'home' && m.active ? '<div class="small" style="color:var(--ok);font-weight:600;margin-top:2px">Guests can scan</div>' : ''}
+      ${!m.active ? '' : m.visibility === 'home' ? '<div class="small" style="color:var(--ok);font-weight:600;margin-top:2px">Guests can scan</div>'
+        : m.sharing_until ? '<div class="small" style="color:var(--ok);font-weight:600;margin-top:2px">Sharing nearby</div>'
+        : m.visibility === 'travel' ? '<div class="small muted" style="font-weight:600;margin-top:2px">Travels with you</div>' : ''}
       <div class="sub">${m.active ? `${esc(m.trip)}${yr(m)}${m.from ? ` · from ${esc(m.from)}` : ''}` : 'Access removed'}</div>
     </div>`;
   }).join('');
@@ -178,12 +181,16 @@ function openDetail(m) {
     </div>
     ${m.active ? `<h3>Who can scan it</h3>
     <label class="opt" style="margin:0;color:var(--ink);font-size:15px"><input type="radio" name="vis" value="private" ${m.visibility !== 'home' ? 'checked' : ''}><span><b>Only me</b><br><span class="muted small">Plays only on your phone.</span></span></label>
-    <label class="opt" style="margin:0 0 14px;color:var(--ink);font-size:15px"><input type="radio" name="vis" value="home" ${m.visibility === 'home' ? 'checked' : ''}><span><b>Anyone at my home</b><br><span class="muted small">Guests with Memento can scan it while they're at your home. They see the album's visible photos for 6 hours.</span></span></label>` : ''}
+    <label class="opt" style="margin:0;color:var(--ink);font-size:15px"><input type="radio" name="vis" value="home" ${m.visibility === 'home' ? 'checked' : ''}><span><b>Anyone at my home</b><br><span class="muted small">Guests with Memento can scan it while they're at your home. They see the album's visible photos for 6 hours.</span></span></label>
+    <label class="opt" style="margin:0;color:var(--ink);font-size:15px"><input type="radio" name="vis" value="travel" ${m.visibility === 'travel' ? 'checked' : ''}><span><b>Travels with me</b><br><span class="muted small">For things you wear or carry, like a ring or a watch. Private until you tap Share nearby; then friends close to you can scan it for a while.</span></span></label>
+    <div style="margin:4px 0 14px">${m.visibility === 'travel' ? shareControls(m) : ''}</div>` : ''}
     <h3>Groups</h3>
     ${data.groups.length ? data.groups.map(g => `<label class="opt" style="margin:0;color:var(--ink);font-size:15px"><input type="checkbox" data-g="${g.id}" ${m.groups.includes(g.id) ? 'checked' : ''}><span>${esc(g.name)}</span></label>`).join('') : '<p class="muted small">No groups yet.</p>'}
     <div class="opt" data-newg><b style="color:var(--accent)">+ New group</b></div>
     <p><button data-close>Done</button></p>`, async (e, close) => {
     if (e.target.closest('[data-photo]')) { pickPhoto(m.id, close); return; }
+    if (e.target.closest('[data-share]')) { close(); await startShare(m, Number(document.getElementById('shareMins')?.value || 120)).catch(err => toast(err.message)); return; }
+    if (e.target.closest('[data-stopshare]')) { close(); await stopShare(m.id).catch(err => toast(err.message)); return; }
     if (e.target.closest('[data-teach]')) {
       close();
       const r = await teachObject({ title: `Teach the camera: ${esc(m.label || 'memento')}`, intro: 'Do this where it lives in your home, so scanning recognizes it in your light. Fill the dashed box, press Start, then move slowly around it.' });
@@ -199,7 +206,7 @@ function openDetail(m) {
       try {
         await api(`/api/mementos/${m.id}/visibility`, { method: 'PUT', body: { visibility } });
       } catch (err) {
-        if (!/home location/i.test(err.message)) { toast(err.message); e.target.closest('.body').querySelector('input[value=private]').checked = true; return; }
+        if (visibility !== 'home' || !/home location/i.test(err.message)) { toast(err.message); e.target.closest('.body').querySelector('input[value=private]').checked = true; return; }
         // No home saved yet: offer to save this spot now.
         if (!confirm('Guests are matched by your home location, which isn\'t set yet. Are you at home now? Save this spot as your home?')) { e.target.closest('.body').querySelector('input[value=private]').checked = true; return; }
         const loc = await getLocation();
@@ -208,8 +215,9 @@ function openDetail(m) {
         await api(`/api/mementos/${m.id}/visibility`, { method: 'PUT', body: { visibility } });
       }
       m.visibility = visibility;
-      toast(visibility === 'home' ? 'Guests at your home can now scan it' : 'Only you can scan it now');
-      data = await api('/api/shelf'); render();
+      toast({ home: 'Guests at your home can now scan it', travel: 'Travels with you. Tap Share nearby when you want friends to scan it.', private: 'Only you can scan it now' }[visibility], 3500);
+      data = await api('/api/shelf'); render(); renderSharing();
+      if (visibility === 'travel') { document.querySelector('.sheet')?.remove(); openDetail(data.mementos.find(x => x.id === m.id)); }
       return;
     }
     if (e.target.matches('input[data-g]')) {
@@ -219,6 +227,43 @@ function openDetail(m) {
     }
   });
 }
+
+const clock = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+function shareControls(m) {
+  if (m.sharing_until) return `<div class="card" style="margin:0;background:#eef5ec;border-color:#cfe2c4">
+      <b style="color:var(--ok)">Sharing nearby until ${clock(m.sharing_until)}</b>
+      <div class="muted small">Friends with Memento within about 150 m of your phone can scan it. Keep this page open as you move so the spot follows you.</div>
+      <p style="margin-bottom:0"><button data-stopshare>Stop sharing</button></p></div>`;
+  return `<div class="row"><select id="shareMins" style="padding:9px 12px;border:1px solid var(--line);border-radius:999px;background:#fff;font:inherit">
+      <option value="30">30 minutes</option><option value="60">1 hour</option><option value="120" selected>2 hours</option><option value="240">4 hours</option></select>
+      <button class="primary" data-share>Share nearby</button></div>`;
+}
+async function startShare(m, minutes) {
+  const loc = await getLocation();
+  if (!loc) return toast('Allow location access to share nearby.', 3500);
+  const r = await api(`/api/mementos/${m.id}/share`, { method: 'POST', body: { ...loc, minutes } });
+  toast(`Sharing nearby until ${clock(r.until)}`);
+  data = await api('/api/shelf'); render(); renderSharing();
+}
+async function stopShare(id) {
+  await api(`/api/mementos/${id}/share`, { method: 'DELETE' });
+  toast('Stopped sharing');
+  data = await api('/api/shelf'); render(); renderSharing();
+}
+// A banner for anything being shared nearby right now, and keep its spot following this phone while the page is open.
+function renderSharing() {
+  const live = data.mementos.filter(m => m.sharing_until && m.sharing_until > Date.now());
+  $('#sharing').innerHTML = live.map(m => `<div class="card row" style="background:#eef5ec;border-color:#cfe2c4;margin-bottom:10px">
+      <div class="grow"><b>${esc(m.label || 'Memento')}</b> <span class="small" style="color:var(--ok)">· sharing nearby until ${clock(m.sharing_until)}</span></div>
+      <button data-stopshare-id="${m.id}">Stop</button></div>`).join('');
+}
+setInterval(async () => {
+  const live = data.mementos.filter(m => m.sharing_until && m.sharing_until > Date.now());
+  if (!live.length) { if (data.mementos.some(m => m.sharing_until)) { data = await api('/api/shelf'); render(); renderSharing(); } return; }
+  const loc = await getLocation(6000);
+  if (loc) for (const m of live) await api(`/api/mementos/${m.id}/share`, { method: 'POST', body: { ...loc, refresh: true } }).catch(() => {});
+}, 120000);
+document.addEventListener('click', e => { const b = e.target.closest('[data-stopshare-id]'); if (b) stopShare(b.dataset.stopshareId).catch(err => toast(err.message)); });
 
 function pickPhoto(id, close) {
   const inp = $('#photoInput');

@@ -71,8 +71,16 @@ addCol('trips', 'summary_edited', 'INTEGER DEFAULT 0');
 addCol('keys', 'visibility', "TEXT DEFAULT 'private'");
 addCol('keys', 'home', 'TEXT');
 db.exec(`CREATE TABLE IF NOT EXISTS guest_passes (user_id TEXT NOT NULL, key_id TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY (user_id, key_id))`);
+// 'travel' is for things you wear or carry (a ring, a watch): private until the holder taps Share nearby,
+// which pins sharing to where their phone is for a set time. home then holds that spot.
+addCol('keys', 'share_until', 'INTEGER');
 const NEARBY_KM = 0.3;            // how close a guest's phone must be to the holder's home
-const GUEST_PASS_MS = 6 * 3600e3; // how long a guest can watch after a successful scan
+const TRAVEL_KM = 0.15;           // how close a friend must be to the holder's phone while sharing nearby
+const GUEST_PASS_MS = 6 * 3600e3; // how long a guest can watch after a successful scan at someone's home
+// A memento others can scan right now. Pass Date.now() for the ? placeholder.
+const SHAREABLE = `k.active=1 AND k.home IS NOT NULL AND (k.visibility='home' OR (k.visibility='travel' AND k.share_until>?))`;
+const shareRadius = m => m.visibility === 'travel' ? TRAVEL_KM : NEARBY_KM;
+const shareableNow = m => !!m && !!m.active && !!m.home && (m.visibility === 'home' || (m.visibility === 'travel' && m.share_until > Date.now()));
 // NFC gift tags are retired: every memento is now recognized by the camera in the app.
 for (const k of db.prepare("SELECT id FROM keys WHERE type='nfc'").all()) {
   db.prepare('DELETE FROM replies WHERE key_id=?').run(k.id);
@@ -200,10 +208,10 @@ function tripAccess(user, tripId) {
   if (db.prepare('SELECT 1 FROM trips WHERE id=? AND owner_id=?').get(tripId, user.id)) return 'owner';
   if (db.prepare('SELECT 1 FROM keys WHERE trip_id=? AND holder_id=? AND active=1').get(tripId, user.id)) return 'holder';
   if (db.prepare(`SELECT 1 FROM guest_passes g JOIN keys k ON k.id=g.key_id
-      WHERE g.user_id=? AND k.trip_id=? AND g.expires>? AND k.active=1 AND k.visibility='home'`).get(user.id, tripId, Date.now())) return 'holder';
+      WHERE g.user_id=? AND k.trip_id=? AND g.expires>? AND ${SHAREABLE}`).get(user.id, tripId, Date.now(), Date.now())) return 'holder';
   return null;
 }
-const hasGuestPass = (uid, kid) => !!db.prepare("SELECT 1 FROM guest_passes g JOIN keys k ON k.id=g.key_id WHERE g.user_id=? AND g.key_id=? AND g.expires>? AND k.active=1 AND k.visibility='home'").get(uid, kid, Date.now());
+const hasGuestPass = (uid, kid) => !!db.prepare(`SELECT 1 FROM guest_passes g JOIN keys k ON k.id=g.key_id WHERE g.user_id=? AND g.key_id=? AND g.expires>? AND ${SHAREABLE}`).get(uid, kid, Date.now(), Date.now());
 const mementoRow = mid => db.prepare('SELECT k.*, t.owner_id AS trip_owner FROM keys k JOIN trips t ON t.id=k.trip_id WHERE k.id=?').get(mid);
 
 // ---------- Trips (owner only) ----------
@@ -556,7 +564,7 @@ app.post('/api/mementos/:id/reclaim', requireUser, (req, res) => {
   const m = ownedMemento(req, req.params.id);
   if (!m) return res.status(404).json({ error: 'Not found' });
   db.prepare('DELETE FROM group_members WHERE key_id=?').run(m.id);
-  db.prepare("UPDATE keys SET holder_id=?, active=1, invite_token=NULL, claimed_at=NULL, visibility='private', home=NULL WHERE id=?").run(currentUser(req).id, m.id);
+  db.prepare("UPDATE keys SET holder_id=?, active=1, invite_token=NULL, claimed_at=NULL, visibility='private', home=NULL, share_until=NULL WHERE id=?").run(currentUser(req).id, m.id);
   db.prepare('DELETE FROM guest_passes WHERE key_id=?').run(m.id);
   res.json({ ok: true });
 });
@@ -597,7 +605,7 @@ app.get('/api/mementos/:id/view', requireUser, (req, res) => {
   const m = mementoRow(req.params.id), u = currentUser(req);
   if (!m) return res.status(404).json({ error: 'This memento no longer exists.' });
   const owner = m.trip_owner === u.id, guest = !owner && m.holder_id !== u.id;
-  if (guest && !hasGuestPass(u.id, m.id)) return res.status(404).json({ error: 'This memento is not on your shelf. If you are visiting, scan it at its home.' });
+  if (guest && !hasGuestPass(u.id, m.id)) return res.status(404).json({ error: "This memento isn't on your shelf. To see it, scan it while its owner is sharing it with you." });
   if (!owner && !m.active) return res.status(403).json({ error: 'The owner has removed access to these photos.' });
   const t = tripOut(db.prepare('SELECT * FROM trips WHERE id=?').get(m.trip_id));
   const all = owner && req.query.all === '1';
@@ -640,7 +648,7 @@ app.post('/api/invites/:token/claim', requireUser, (req, res) => {
   if (!m) return res.status(404).json({ error: 'This invite has been used or cancelled.' });
   if (m.trip_owner === u.id) return res.status(400).json({ error: "This is your own invite. Send the link to the person you're giving the memento to." });
   db.prepare('DELETE FROM group_members WHERE key_id=?').run(m.id);
-  db.prepare("UPDATE keys SET holder_id=?, invite_token=NULL, active=1, claimed_at=?, visibility='private', home=NULL WHERE id=?").run(u.id, Date.now(), m.id);
+  db.prepare("UPDATE keys SET holder_id=?, invite_token=NULL, active=1, claimed_at=?, visibility='private', home=NULL, share_until=NULL WHERE id=?").run(u.id, Date.now(), m.id);
   db.prepare('DELETE FROM guest_passes WHERE key_id=?').run(m.id);
   res.json({ id: m.id });
 });
@@ -649,13 +657,14 @@ app.post('/api/invites/:token/claim', requireUser, (req, res) => {
 app.get('/api/shelf', requireUser, (req, res) => {
   const u = currentUser(req);
   const mementos = db.prepare(`
-    SELECT k.id, k.label, k.from_name, k.photo, k.active, k.created_at, k.visibility, k.embeddings IS NOT NULL AS enrolled,
+    SELECT k.id, k.label, k.from_name, k.photo, k.active, k.created_at, k.visibility, k.share_until, k.embeddings IS NOT NULL AS enrolled,
            t.id AS trip_id, t.title AS trip, t.recap, t.cover_photo, t.owner_id, o.name AS owner_name
     FROM keys k JOIN trips t ON t.id=k.trip_id JOIN users o ON o.id=t.owner_id
     WHERE k.holder_id=? ORDER BY COALESCE(k.claimed_at, k.created_at) DESC`).all(u.id).map(m => {
     const recap = JSON.parse(m.recap || '{}'), mine = m.owner_id === u.id;
     const cover = m.active ? (m.cover_photo && db.prepare('SELECT guest_safe FROM photos WHERE id=?').get(m.cover_photo)?.guest_safe ? m.cover_photo : firstPhoto(m.trip_id)) : null;
     return { id: m.id, label: m.label, from_name: m.from_name, active: !!m.active, enrolled: !!m.enrolled, mine, visibility: m.visibility || 'private',
+      sharing_until: m.visibility === 'travel' && m.share_until > Date.now() ? m.share_until : null,
       trip_id: mine ? m.trip_id : null, trip: m.trip, from: mine ? null : (m.from_name || m.owner_name), start: recap.start || null,
       photo: m.photo ? `/memento/m_${m.id}.jpg?v=${m.photo}` : null, cover: cover ? `/media/${cover}_t.jpg` : null,
       groups: db.prepare('SELECT gm.group_id FROM group_members gm JOIN groups g ON g.id=gm.group_id WHERE gm.key_id=? AND g.user_id=?').all(m.id, u.id).map(g => g.group_id) };
@@ -714,8 +723,11 @@ app.get('/api/objects', requireUser, (req, res) => {
   // Guests get only what's needed to match: no names or titles until a scan succeeds on the spot.
   let nearby = 0;
   if (here && !limited('nearby', u.id, 60, 600e3)) {
-    for (const k of db.prepare(`SELECT id, embeddings, home FROM keys WHERE visibility='home' AND active=1 AND embeddings IS NOT NULL AND home IS NOT NULL AND holder_id IS NOT NULL AND holder_id<>?`).all(u.id)) {
-      if (hav(JSON.parse(k.home), here) <= NEARBY_KM) { objects.push({ id: k.id, label: 'A memento here', trip: 'Shared by your host', vectors: JSON.parse(k.embeddings), mine: false }); nearby++; }
+    for (const k of db.prepare(`SELECT k.id, k.embeddings, k.home, k.visibility FROM keys k WHERE ${SHAREABLE} AND k.embeddings IS NOT NULL AND k.holder_id IS NOT NULL AND k.holder_id<>?`).all(Date.now(), u.id)) {
+      if (hav(JSON.parse(k.home), here) <= shareRadius(k)) {
+        objects.push({ id: k.id, label: 'A memento here', trip: k.visibility === 'travel' ? 'Shared by someone nearby' : 'Shared by your host', vectors: JSON.parse(k.embeddings), mine: false });
+        nearby++;
+      }
     }
   }
   res.json({ home, distance_km: distance, near_home: distance == null ? null : distance < 1, located: !!here, nearby, objects });
@@ -726,9 +738,11 @@ app.post('/api/mementos/:id/pass', requireUser, (req, res) => {
   const lat = Number(req.body.lat), lng = Number(req.body.lng);
   if (m && (m.holder_id === u.id || m.trip_owner === u.id)) return res.json({ ok: true, own: true });
   if (limited('pass', u.id, 30, 600e3)) return res.status(429).json({ error: 'Too many scans. Try again shortly.' });
-  if (!m || !m.active || m.visibility !== 'home' || !m.home || !Number.isFinite(lat) || !Number.isFinite(lng) || hav(JSON.parse(m.home), { lat, lng }) > NEARBY_KM)
-    return res.status(403).json({ error: "This memento isn't shared with guests here." });
-  db.prepare('INSERT INTO guest_passes(user_id,key_id,expires) VALUES(?,?,?) ON CONFLICT(user_id,key_id) DO UPDATE SET expires=excluded.expires').run(u.id, m.id, Date.now() + GUEST_PASS_MS);
+  if (!shareableNow(m) || !Number.isFinite(lat) || !Number.isFinite(lng) || hav(JSON.parse(m.home), { lat, lng }) > shareRadius(m))
+    return res.status(403).json({ error: "This memento isn't being shared here right now." });
+  // Nearby sharing ends for everyone when the holder's window ends.
+  const expires = m.visibility === 'travel' ? m.share_until : Date.now() + GUEST_PASS_MS;
+  db.prepare('INSERT INTO guest_passes(user_id,key_id,expires) VALUES(?,?,?) ON CONFLICT(user_id,key_id) DO UPDATE SET expires=excluded.expires').run(u.id, m.id, expires);
   res.json({ ok: true });
 });
 // The person who has a memento decides who can scan it.
@@ -737,11 +751,35 @@ app.put('/api/mementos/:id/visibility', requireUser, (req, res) => {
   if (!m || m.holder_id !== u.id || !m.active) return res.status(404).json({ error: 'Not found' });
   if (req.body.visibility === 'home') {
     if (!u.home) return res.status(400).json({ error: 'Set your home location first, while you are at home.', needs_home: true });
-    db.prepare("UPDATE keys SET visibility='home', home=? WHERE id=?").run(u.home, m.id);
+    db.prepare("UPDATE keys SET visibility='home', home=?, share_until=NULL WHERE id=?").run(u.home, m.id);
   } else {
-    db.prepare("UPDATE keys SET visibility='private', home=NULL WHERE id=?").run(m.id);
-    db.prepare('DELETE FROM guest_passes WHERE key_id=?').run(m.id);
+    // 'travel' starts private: nothing is shared until the holder taps Share nearby.
+    db.prepare("UPDATE keys SET visibility=?, home=NULL, share_until=NULL WHERE id=?").run(req.body.visibility === 'travel' ? 'travel' : 'private', m.id);
   }
+  db.prepare('DELETE FROM guest_passes WHERE key_id=?').run(m.id);
+  res.json({ ok: true });
+});
+// Share nearby: friends within ~150 m of the holder's phone can scan it until the time runs out.
+// Calling it again while sharing moves the spot to where the phone is now (the page does this as you move).
+app.post('/api/mementos/:id/share', requireUser, (req, res) => {
+  const u = currentUser(req), m = mementoRow(req.params.id);
+  if (!m || m.holder_id !== u.id || !m.active) return res.status(404).json({ error: 'Not found' });
+  if (m.visibility !== 'travel') return res.status(400).json({ error: 'Set Who can scan it to Travels with me first.' });
+  const lat = Number(req.body.lat), lng = Number(req.body.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return res.status(400).json({ error: 'Sharing nearby needs your location.' });
+  const spot = JSON.stringify({ lat: Math.round(lat * 1e4) / 1e4, lng: Math.round(lng * 1e4) / 1e4, set_at: Date.now() });
+  const keepGoing = req.body.refresh && m.share_until > Date.now();
+  if (req.body.refresh && !keepGoing) return res.status(409).json({ error: 'Sharing has ended.' });
+  const minutes = Math.min(240, Math.max(15, Number(req.body.minutes) || 120));
+  const until = keepGoing ? m.share_until : Date.now() + minutes * 60e3;
+  db.prepare('UPDATE keys SET home=?, share_until=? WHERE id=?').run(spot, until, m.id);
+  res.json({ ok: true, until });
+});
+app.delete('/api/mementos/:id/share', requireUser, (req, res) => {
+  const u = currentUser(req), m = mementoRow(req.params.id);
+  if (!m || m.holder_id !== u.id) return res.status(404).json({ error: 'Not found' });
+  db.prepare('UPDATE keys SET home=NULL, share_until=NULL WHERE id=?').run(m.id);
+  db.prepare('DELETE FROM guest_passes WHERE key_id=?').run(m.id);
   res.json({ ok: true });
 });
 

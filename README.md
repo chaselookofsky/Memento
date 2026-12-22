@@ -15,7 +15,8 @@ Travel souvenirs as keys to the trip's photos. Point your phone at a souvenir an
 - **Owner control:** for each memento the trip owner can share or cancel an invite, remove or restore the holder's access, take the memento back, re-teach it, or delete it. Recipients can send a note back.
 - **Shelf and groups:** every memento you hold in one grid, with groups (e.g. "Christmas ornaments") to filter by.
 - **Scan:** always opens the camera. It matches the mementos on your shelf, plus any that a host has shared with guests at the home you're standing in. Recipients can teach the camera again in their own home.
-- **Who can scan it:** each memento is **Only me** (default) or **Anyone at my home**. Guests need a Memento account and must be within 300 m of the holder's saved home; a successful scan, re-checked on the server, gives them a 6-hour pass to the album's visible photos. Guests never see hidden photos, the giver's private message, or anything about mementos they haven't scanned.
+- **Who can scan it:** each memento is **Only me** (default), **Anyone at my home**, or **Travels with me**. Guests need a Memento account and must be within 300 m of the holder's saved home; a successful scan, re-checked on the server, gives them a 6-hour pass to the album's visible photos. Guests never see hidden photos, the giver's private message, or anything about mementos they haven't scanned.
+- **Travels with me / Share nearby:** for things worn or carried (a ring, a watch). Private until the holder taps **Share nearby** (30 min to 4 hours). That pins sharing to the phone's location; friends with Memento within about 150 m can scan it, and their access ends when sharing ends or the holder taps **Stop sharing**. While the Shelf page is open, the spot follows the phone every 2 minutes. In the native app, this should use the phone's own location services (including in the background) instead of the web page.
 
 ## Run locally
 
