@@ -17,32 +17,64 @@
     <div class="progress" style="margin-top:8px"><div id="meter"></div></div>
     <p class="muted small" id="hint" style="margin-bottom:0">Fill the dashed box with the souvenir and hold steady.</p>
   </div>
+  <div class="card hide" id="empty">
+    <b>No mementos to recognize here yet</b>
+    <p class="muted small">Visiting? Ask your host to open the memento on their Shelf and set <b>Who can scan it</b> to <b>Anyone at my home</b>, then check again. To add your own, open an album and choose <b>Add a memento</b>.</p>
+    <button id="again">Check again</button>
+  </div>
 </div>
 <script type="module">
 import { $, api, toast, getLocation, mountChrome, signInUrl } from '/common.js';
-import { loadModel, startCamera, grabFrame, embed, rank } from '/vision.js';
 
 const MATCH = 0.72;   // similarity needed to count a frame as a match
 const MARGIN = 0.03;  // how far the best must beat the runner-up
-const HOLD = 3;       // matching frames in a row before opening the trip
+const HOLD = 3;       // matching frames in a row before opening the album
+
+let objects = [], loc = null;
+
+// What we can match: your own mementos, plus any a host has shared with guests at the home you're in.
+async function refresh() {
+  loc = await getLocation();
+  const r = await api('/api/objects' + (loc ? `?lat=${loc.lat}&lng=${loc.lng}` : ''));
+  objects = r.objects;
+  const mine = objects.filter(o => o.mine).length;
+  $('#where').textContent =
+    !loc ? `Location is off, so only your own ${mine} memento${mine === 1 ? '' : 's'} can be recognized. Turn it on to scan mementos at a friend's home.`
+    : r.nearby ? `${r.nearby} memento${r.nearby === 1 ? '' : 's'} here ${r.nearby === 1 ? 'is' : 'are'} shared with guests${mine ? `, plus your own ${mine}` : ''}.`
+    : r.near_home ? `At home · ${mine} memento${mine === 1 ? '' : 's'} on your shelf.`
+    : mine ? `Matching your ${mine} memento${mine === 1 ? '' : 's'}. None here are shared with guests.`
+    : '';
+  $('#empty').classList.toggle('hide', objects.length > 0);
+  return objects.length;
+}
+
+async function open(match) {
+  if (!match.mine) {
+    // Confirm on the server that you're really at this memento's home before it unlocks.
+    try { await api(`/api/mementos/${match.id}/pass`, { method: 'POST', body: { lat: loc?.lat, lng: loc?.lng } }); }
+    catch (e) { toast(e.message, 4000); return false; }
+  }
+  location.href = `/m/${match.id}`;
+  return true;
+}
 
 async function main() {
   const me = await api('/api/me');
   if (!me.user) { location.href = signInUrl(); return; }
   mountChrome(null, { scan: false });
-  const loc = await getLocation();
-  const { objects, near_home, distance_km } = await api('/api/objects' + (loc ? `?lat=${loc.lat}&lng=${loc.lng}` : ''));
-  $('#where').textContent = !loc ? 'Location is off, so this matches against all your mementos.'
-    : near_home === false ? `You're about ${distance_km.toFixed(1)} km from your saved home. Matching against all your mementos anyway.`
-    : near_home ? `At home · ${objects.length} memento${objects.length === 1 ? '' : 's'} known.`
-    : 'No home location saved yet; set it on the main page.';
-  if (!objects.length) { $('#best').textContent = 'No mementos on your shelf yet.'; $('#hint').innerHTML = 'Open an album and choose <b>Add a memento</b>, or claim one someone sent you.'; return; }
-
-  await startCamera($('#video'));
+  // The camera always opens, even with nothing on your shelf: you may be scanning at someone else's home.
+  // Load the recognition code on its own, so a slow or failed download can't stop the rest of the page.
+  let vision;
+  try { vision = await import('/vision.js'); }
+  catch { await refresh().catch(() => {}); $('#best').textContent = "Couldn't load the recognition model"; $('#hint').textContent = 'Check your connection and reload the page.'; return; }
+  const { loadModel, startCamera, grabFrame, embed, rank } = vision;
+  await startCamera($('#video')).catch(e => { $('#best').textContent = 'Camera unavailable'; $('#hint').textContent = 'Allow camera access for this site, then reload.'; throw e; });
+  await refresh();
   await loadModel(p => { $('#best').textContent = `Loading the recognition model… ${p}%`; });
   $('#best').textContent = 'Looking…';
   let streak = 0, last = null;
   while (true) {
+    if (!objects.length) { $('#best').textContent = 'Nothing to recognize yet'; $('#meter').style.width = '0'; $('#score').textContent = ''; await new Promise(r => setTimeout(r, 800)); continue; }
     const vec = await embed(grabFrame($('#video'), $('#canvas')));
     const [top, second] = rank(vec, objects);
     const sure = top.score >= MATCH && (!second || top.score - second.score >= MARGIN);
@@ -51,11 +83,12 @@ async function main() {
     $('#best').textContent = sure ? `${top.label} · ${top.trip}` : 'Looking…';
     streak = sure && last === top.id ? streak + 1 : sure ? 1 : 0;
     last = sure ? top.id : null;
-    if (streak >= HOLD) { location.href = `/m/${top.id}`; return; }
+    if (streak >= HOLD) { if (await open(top)) return; streak = 0; }
     await new Promise(r => setTimeout(r, 150));
   }
 }
-main().catch(e => { $('#best').textContent = 'Something went wrong'; $('#hint').textContent = e.message; });
+$('#again').onclick = async () => { $('#again').disabled = true; await refresh().catch(e => toast(e.message)); $('#again').disabled = false; };
+main().catch(e => { if ($('#best').textContent !== 'Camera unavailable') { $('#best').textContent = 'Something went wrong'; $('#hint').textContent = e.message; } });
 </script>
 </body>
 </html>

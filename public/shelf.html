@@ -52,7 +52,7 @@
 <input type="file" accept="image/*" id="photoInput" hidden>
 
 <script type="module">
-import { $, api, esc, toast, mountChrome, signInUrl } from '/common.js';
+import { $, api, esc, toast, mountChrome, signInUrl, getLocation } from '/common.js';
 import { teachObject } from '/teach.js';
 let data = { mementos: [], groups: [] }, filter = 'all', selecting = false;
 const selected = new Set();
@@ -98,6 +98,7 @@ function render() {
       <div class="ledge"></div>
       <div class="check">${selected.has(m.id) ? '✓' : ''}</div>
       <div class="name">${esc(m.label || 'Untitled')}</div>
+      ${m.visibility === 'home' && m.active ? '<div class="small" style="color:var(--ok);font-weight:600;margin-top:2px">Guests can scan</div>' : ''}
       <div class="sub">${m.active ? `${esc(m.trip)}${yr(m)}${m.from ? ` · from ${esc(m.from)}` : ''}` : 'Access removed'}</div>
     </div>`;
   }).join('');
@@ -175,6 +176,9 @@ function openDetail(m) {
       ${m.trip_id ? `<a class="btn" href="/album/${m.trip_id}">Open album</a>` : ''}
       ${m.active ? `<button data-photo>${m.photo ? 'Change photo' : 'Add photo'}</button><button data-teach>${m.enrolled ? 'Teach camera here' : 'Teach camera'}</button>` : ''}
     </div>
+    ${m.active ? `<h3>Who can scan it</h3>
+    <label class="opt" style="margin:0;color:var(--ink);font-size:15px"><input type="radio" name="vis" value="private" ${m.visibility !== 'home' ? 'checked' : ''}><span><b>Only me</b><br><span class="muted small">Plays only on your phone.</span></span></label>
+    <label class="opt" style="margin:0 0 14px;color:var(--ink);font-size:15px"><input type="radio" name="vis" value="home" ${m.visibility === 'home' ? 'checked' : ''}><span><b>Anyone at my home</b><br><span class="muted small">Guests with Memento can scan it while they're at your home. They see the album's visible photos for 6 hours.</span></span></label>` : ''}
     <h3>Groups</h3>
     ${data.groups.length ? data.groups.map(g => `<label class="opt" style="margin:0;color:var(--ink);font-size:15px"><input type="checkbox" data-g="${g.id}" ${m.groups.includes(g.id) ? 'checked' : ''}><span>${esc(g.name)}</span></label>`).join('') : '<p class="muted small">No groups yet.</p>'}
     <div class="opt" data-newg><b style="color:var(--accent)">+ New group</b></div>
@@ -190,6 +194,24 @@ function openDetail(m) {
     }
     if (e.target.closest('[data-newg]')) { close(); await newGroup([m.id]); load(); return; }
   }, async (e) => {
+    if (e.target.matches('input[name=vis]')) {
+      const visibility = e.target.value;
+      try {
+        await api(`/api/mementos/${m.id}/visibility`, { method: 'PUT', body: { visibility } });
+      } catch (err) {
+        if (!/home location/i.test(err.message)) { toast(err.message); e.target.closest('.body').querySelector('input[value=private]').checked = true; return; }
+        // No home saved yet: offer to save this spot now.
+        if (!confirm('Guests are matched by your home location, which isn\'t set yet. Are you at home now? Save this spot as your home?')) { e.target.closest('.body').querySelector('input[value=private]').checked = true; return; }
+        const loc = await getLocation();
+        if (!loc) { toast('Allow location access to set your home.'); e.target.closest('.body').querySelector('input[value=private]').checked = true; return; }
+        await api('/api/home', { method: 'PUT', body: loc });
+        await api(`/api/mementos/${m.id}/visibility`, { method: 'PUT', body: { visibility } });
+      }
+      m.visibility = visibility;
+      toast(visibility === 'home' ? 'Guests at your home can now scan it' : 'Only you can scan it now');
+      data = await api('/api/shelf'); render();
+      return;
+    }
     if (e.target.matches('input[data-g]')) {
       const ids = [...e.currentTarget.querySelectorAll('input[data-g]:checked')].map(i => i.dataset.g);
       await api(`/api/mementos/${m.id}/groups`, { method: 'PUT', body: { group_ids: ids } });

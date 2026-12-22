@@ -66,6 +66,13 @@ addCol('replies', 'user_id', 'TEXT');
 addCol('groups', 'user_id', 'TEXT');
 addCol('trips', 'summary', 'TEXT');                 // {headline, text, highlights[], source: 'ai'|'auto'|'edited'}
 addCol('trips', 'summary_edited', 'INTEGER DEFAULT 0');
+// Who can scan a memento: 'private' (only the person who has it, and the album owner)
+// or 'home' (any signed-in guest whose phone is at the holder's home). 'home' keeps a copy of where that is.
+addCol('keys', 'visibility', "TEXT DEFAULT 'private'");
+addCol('keys', 'home', 'TEXT');
+db.exec(`CREATE TABLE IF NOT EXISTS guest_passes (user_id TEXT NOT NULL, key_id TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY (user_id, key_id))`);
+const NEARBY_KM = 0.3;            // how close a guest's phone must be to the holder's home
+const GUEST_PASS_MS = 6 * 3600e3; // how long a guest can watch after a successful scan
 // NFC gift tags are retired: every memento is now recognized by the camera in the app.
 for (const k of db.prepare("SELECT id FROM keys WHERE type='nfc'").all()) {
   db.prepare('DELETE FROM replies WHERE key_id=?').run(k.id);
@@ -180,6 +187,8 @@ app.put('/api/home', requireUser, (req, res) => {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return res.status(400).json({ error: 'No location.' });
   const home = { lat: Math.round(lat * 1e4) / 1e4, lng: Math.round(lng * 1e4) / 1e4, set_at: Date.now() };
   db.prepare('UPDATE users SET home=? WHERE id=?').run(JSON.stringify(home), currentUser(req).id);
+  // Mementos shared with guests move with you.
+  db.prepare("UPDATE keys SET home=? WHERE holder_id=? AND visibility='home'").run(JSON.stringify(home), currentUser(req).id);
   res.json({ ok: true });
 });
 
@@ -190,8 +199,11 @@ function tripAccess(user, tripId) {
   if (!user) return null;
   if (db.prepare('SELECT 1 FROM trips WHERE id=? AND owner_id=?').get(tripId, user.id)) return 'owner';
   if (db.prepare('SELECT 1 FROM keys WHERE trip_id=? AND holder_id=? AND active=1').get(tripId, user.id)) return 'holder';
+  if (db.prepare(`SELECT 1 FROM guest_passes g JOIN keys k ON k.id=g.key_id
+      WHERE g.user_id=? AND k.trip_id=? AND g.expires>? AND k.active=1 AND k.visibility='home'`).get(user.id, tripId, Date.now())) return 'holder';
   return null;
 }
+const hasGuestPass = (uid, kid) => !!db.prepare("SELECT 1 FROM guest_passes g JOIN keys k ON k.id=g.key_id WHERE g.user_id=? AND g.key_id=? AND g.expires>? AND k.active=1 AND k.visibility='home'").get(uid, kid, Date.now());
 const mementoRow = mid => db.prepare('SELECT k.*, t.owner_id AS trip_owner FROM keys k JOIN trips t ON t.id=k.trip_id WHERE k.id=?').get(mid);
 
 // ---------- Trips (owner only) ----------
@@ -248,6 +260,7 @@ app.patch('/api/trips/:id', requireUser, (req, res) => {
 function removeMemento(mid) {
   db.prepare('DELETE FROM replies WHERE key_id=?').run(mid);
   db.prepare('DELETE FROM group_members WHERE key_id=?').run(mid);
+  db.prepare('DELETE FROM guest_passes WHERE key_id=?').run(mid);
   db.prepare('DELETE FROM keys WHERE id=?').run(mid);
   fs.rm(path.join(PHOTO_DIR, `m_${mid}.jpg`), { force: true }, () => {});
 }
@@ -543,7 +556,8 @@ app.post('/api/mementos/:id/reclaim', requireUser, (req, res) => {
   const m = ownedMemento(req, req.params.id);
   if (!m) return res.status(404).json({ error: 'Not found' });
   db.prepare('DELETE FROM group_members WHERE key_id=?').run(m.id);
-  db.prepare('UPDATE keys SET holder_id=?, active=1, invite_token=NULL, claimed_at=NULL WHERE id=?').run(currentUser(req).id, m.id);
+  db.prepare("UPDATE keys SET holder_id=?, active=1, invite_token=NULL, claimed_at=NULL, visibility='private', home=NULL WHERE id=?").run(currentUser(req).id, m.id);
+  db.prepare('DELETE FROM guest_passes WHERE key_id=?').run(m.id);
   res.json({ ok: true });
 });
 app.post('/api/mementos/:id/embeddings', requireUser, (req, res) => {
@@ -582,15 +596,16 @@ app.get('/memento/:file', (req, res) => {
 app.get('/api/mementos/:id/view', requireUser, (req, res) => {
   const m = mementoRow(req.params.id), u = currentUser(req);
   if (!m) return res.status(404).json({ error: 'This memento no longer exists.' });
-  const owner = m.trip_owner === u.id;
-  if (!owner && m.holder_id !== u.id) return res.status(404).json({ error: 'This memento is not on your shelf.' });
+  const owner = m.trip_owner === u.id, guest = !owner && m.holder_id !== u.id;
+  if (guest && !hasGuestPass(u.id, m.id)) return res.status(404).json({ error: 'This memento is not on your shelf. If you are visiting, scan it at its home.' });
   if (!owner && !m.active) return res.status(403).json({ error: 'The owner has removed access to these photos.' });
   const t = tripOut(db.prepare('SELECT * FROM trips WHERE id=?').get(m.trip_id));
   const all = owner && req.query.all === '1';
   res.json({
     title: t.title, subtitle: t.subtitle, recap: t.recap, summary: summaryOf(t),
     photos: tripPhotos(t.id, !all).map(p => ({ id: p.id, w: p.width, h: p.height, taken_at: p.taken_at, url: `/media/${p.id}.jpg`, thumb: `/media/${p.id}_t.jpg` })),
-    memento: { id: m.id, label: m.label, from_name: m.from_name, message: m.message, can_reply: !owner }
+    memento: { id: m.id, label: m.label, from_name: m.from_name, message: guest ? '' : m.message, can_reply: !owner && !guest,
+      shared_by: guest ? db.prepare('SELECT name FROM users WHERE id=?').get(m.holder_id)?.name : null }
   });
 });
 // The owner can preview the trip without a memento.
@@ -625,7 +640,8 @@ app.post('/api/invites/:token/claim', requireUser, (req, res) => {
   if (!m) return res.status(404).json({ error: 'This invite has been used or cancelled.' });
   if (m.trip_owner === u.id) return res.status(400).json({ error: "This is your own invite. Send the link to the person you're giving the memento to." });
   db.prepare('DELETE FROM group_members WHERE key_id=?').run(m.id);
-  db.prepare('UPDATE keys SET holder_id=?, invite_token=NULL, active=1, claimed_at=? WHERE id=?').run(u.id, Date.now(), m.id);
+  db.prepare("UPDATE keys SET holder_id=?, invite_token=NULL, active=1, claimed_at=?, visibility='private', home=NULL WHERE id=?").run(u.id, Date.now(), m.id);
+  db.prepare('DELETE FROM guest_passes WHERE key_id=?').run(m.id);
   res.json({ id: m.id });
 });
 
@@ -633,13 +649,13 @@ app.post('/api/invites/:token/claim', requireUser, (req, res) => {
 app.get('/api/shelf', requireUser, (req, res) => {
   const u = currentUser(req);
   const mementos = db.prepare(`
-    SELECT k.id, k.label, k.from_name, k.photo, k.active, k.created_at, k.embeddings IS NOT NULL AS enrolled,
+    SELECT k.id, k.label, k.from_name, k.photo, k.active, k.created_at, k.visibility, k.embeddings IS NOT NULL AS enrolled,
            t.id AS trip_id, t.title AS trip, t.recap, t.cover_photo, t.owner_id, o.name AS owner_name
     FROM keys k JOIN trips t ON t.id=k.trip_id JOIN users o ON o.id=t.owner_id
     WHERE k.holder_id=? ORDER BY COALESCE(k.claimed_at, k.created_at) DESC`).all(u.id).map(m => {
     const recap = JSON.parse(m.recap || '{}'), mine = m.owner_id === u.id;
     const cover = m.active ? (m.cover_photo && db.prepare('SELECT guest_safe FROM photos WHERE id=?').get(m.cover_photo)?.guest_safe ? m.cover_photo : firstPhoto(m.trip_id)) : null;
-    return { id: m.id, label: m.label, from_name: m.from_name, active: !!m.active, enrolled: !!m.enrolled, mine,
+    return { id: m.id, label: m.label, from_name: m.from_name, active: !!m.active, enrolled: !!m.enrolled, mine, visibility: m.visibility || 'private',
       trip_id: mine ? m.trip_id : null, trip: m.trip, from: mine ? null : (m.from_name || m.owner_name), start: recap.start || null,
       photo: m.photo ? `/memento/m_${m.id}.jpg?v=${m.photo}` : null, cover: cover ? `/media/${cover}_t.jpg` : null,
       groups: db.prepare('SELECT gm.group_id FROM group_members gm JOIN groups g ON g.id=gm.group_id WHERE gm.key_id=? AND g.user_id=?').all(m.id, u.id).map(g => g.group_id) };
@@ -686,7 +702,7 @@ app.put('/api/mementos/:id/groups', requireUser, (req, res) => {
   res.json({ ok: true });
 });
 
-// ---------- Scanning: the mementos on my shelf, matched near my home ----------
+// ---------- Scanning: my own mementos, plus ones shared with guests at the home I'm standing in ----------
 app.get('/api/objects', requireUser, (req, res) => {
   const u = currentUser(req), home = u.home ? JSON.parse(u.home) : null;
   const lat = Number(req.query.lat), lng = Number(req.query.lng);
@@ -694,14 +710,46 @@ app.get('/api/objects', requireUser, (req, res) => {
   const distance = home && here ? hav(home, here) : null;
   const rows = db.prepare(`SELECT k.id, k.label, k.embeddings, t.title FROM keys k JOIN trips t ON t.id=k.trip_id
     WHERE k.holder_id=? AND k.active=1 AND k.embeddings IS NOT NULL`).all(u.id);
-  res.json({ home, distance_km: distance, near_home: distance == null ? null : distance < 1, objects: rows.map(r => ({ id: r.id, label: r.label, trip: r.title, vectors: JSON.parse(r.embeddings) })) });
+  const objects = rows.map(r => ({ id: r.id, label: r.label, trip: r.title, vectors: JSON.parse(r.embeddings), mine: true }));
+  // Guests get only what's needed to match: no names or titles until a scan succeeds on the spot.
+  let nearby = 0;
+  if (here && !limited('nearby', u.id, 60, 600e3)) {
+    for (const k of db.prepare(`SELECT id, embeddings, home FROM keys WHERE visibility='home' AND active=1 AND embeddings IS NOT NULL AND home IS NOT NULL AND holder_id IS NOT NULL AND holder_id<>?`).all(u.id)) {
+      if (hav(JSON.parse(k.home), here) <= NEARBY_KM) { objects.push({ id: k.id, label: 'A memento here', trip: 'Shared by your host', vectors: JSON.parse(k.embeddings), mine: false }); nearby++; }
+    }
+  }
+  res.json({ home, distance_km: distance, near_home: distance == null ? null : distance < 1, located: !!here, nearby, objects });
+});
+// A guest's successful scan, checked again on the server: the memento must be shared with guests and the phone at its home.
+app.post('/api/mementos/:id/pass', requireUser, (req, res) => {
+  const u = currentUser(req), m = mementoRow(req.params.id);
+  const lat = Number(req.body.lat), lng = Number(req.body.lng);
+  if (m && (m.holder_id === u.id || m.trip_owner === u.id)) return res.json({ ok: true, own: true });
+  if (limited('pass', u.id, 30, 600e3)) return res.status(429).json({ error: 'Too many scans. Try again shortly.' });
+  if (!m || !m.active || m.visibility !== 'home' || !m.home || !Number.isFinite(lat) || !Number.isFinite(lng) || hav(JSON.parse(m.home), { lat, lng }) > NEARBY_KM)
+    return res.status(403).json({ error: "This memento isn't shared with guests here." });
+  db.prepare('INSERT INTO guest_passes(user_id,key_id,expires) VALUES(?,?,?) ON CONFLICT(user_id,key_id) DO UPDATE SET expires=excluded.expires').run(u.id, m.id, Date.now() + GUEST_PASS_MS);
+  res.json({ ok: true });
+});
+// The person who has a memento decides who can scan it.
+app.put('/api/mementos/:id/visibility', requireUser, (req, res) => {
+  const u = currentUser(req), m = mementoRow(req.params.id);
+  if (!m || m.holder_id !== u.id || !m.active) return res.status(404).json({ error: 'Not found' });
+  if (req.body.visibility === 'home') {
+    if (!u.home) return res.status(400).json({ error: 'Set your home location first, while you are at home.', needs_home: true });
+    db.prepare("UPDATE keys SET visibility='home', home=? WHERE id=?").run(u.home, m.id);
+  } else {
+    db.prepare("UPDATE keys SET visibility='private', home=NULL WHERE id=?").run(m.id);
+    db.prepare('DELETE FROM guest_passes WHERE key_id=?').run(m.id);
+  }
+  res.json({ ok: true });
 });
 
 // ---------- Development only: wipe all trips, photos, mementos and groups (accounts stay). Remove before launch. ----------
 app.post('/api/wipe', requireUser, (req, res) => {
   if (!isAdmin(currentUser(req))) return res.status(403).json({ error: 'Only the admin account can do this.' });
   if (req.body.confirm !== 'WIPE') return res.status(400).json({ error: 'Type WIPE to confirm.' });
-  db.exec("DELETE FROM replies; DELETE FROM group_members; DELETE FROM groups; DELETE FROM keys; DELETE FROM photos; DELETE FROM trips; DELETE FROM settings; UPDATE users SET home=NULL;");
+  db.exec("DELETE FROM guest_passes; DELETE FROM replies; DELETE FROM group_members; DELETE FROM groups; DELETE FROM keys; DELETE FROM photos; DELETE FROM trips; DELETE FROM settings; UPDATE users SET home=NULL;");
   for (const f of fs.readdirSync(PHOTO_DIR)) fs.rmSync(path.join(PHOTO_DIR, f), { force: true });
   geoCache.clear();
   res.json({ ok: true });

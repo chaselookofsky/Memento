@@ -78,6 +78,7 @@ function render(s) {
     return `${cover}<div class="panel intro">
       <h1>${esc(sum?.headline || data.title)}</h1>
       <div class="sub">${esc(dateRange(r.start, r.end))}${r.places?.length ? ` · ${r.places.map(p => esc(p.name)).join(' · ')}` : ''}</div>
+      ${data.memento?.shared_by ? `<div class="sub" style="font-size:14px">Shared with you by ${esc(data.memento.shared_by)}</div>` : ''}
       ${sum?.text ? `<p class="lede">${esc(sum.text)}</p>` : ''}
       ${sum?.highlights?.length ? `<ul class="hl">${sum.highlights.map(h => `<li>${esc(h)}</li>`).join('')}</ul>` : `<div class="stats">${recapStats(r)}</div>`}
       ${r.route?.length ? '<div id="map"></div>' : ''}

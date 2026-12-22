@@ -14,7 +14,8 @@ Travel souvenirs as keys to the trip's photos. Point your phone at a souvenir an
 - **Gifting:** create a memento as a gift, teach the camera, then share the invite link. The recipient signs up or signs in and claims it. It moves to their shelf and they can watch that album's visible photos.
 - **Owner control:** for each memento the trip owner can share or cancel an invite, remove or restore the holder's access, take the memento back, re-teach it, or delete it. Recipients can send a note back.
 - **Shelf and groups:** every memento you hold in one grid, with groups (e.g. "Christmas ornaments") to filter by.
-- **Scan:** matches the mementos on your shelf, narrowed by your saved home location. Recipients can teach the camera again in their own home.
+- **Scan:** always opens the camera. It matches the mementos on your shelf, plus any that a host has shared with guests at the home you're standing in. Recipients can teach the camera again in their own home.
+- **Who can scan it:** each memento is **Only me** (default) or **Anyone at my home**. Guests need a Memento account and must be within 300 m of the holder's saved home; a successful scan, re-checked on the server, gives them a 6-hour pass to the album's visible photos. Guests never see hidden photos, the giver's private message, or anything about mementos they haven't scanned.
 
 ## Run locally
 
