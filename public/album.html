@@ -208,7 +208,7 @@ function actions(m) {
   if (m.status === 'unassigned') a.push(link('invite', 'Create invite'), link('keep', 'Put on my shelf'));
   if (m.status === 'claimed' && m.active) a.push(link('revoke', 'Remove access'));
   if (m.status === 'claimed' && !m.active) a.push(link('restore', 'Restore access'), link('takeback', 'Take it back'));
-  a.push(`<a href="/m/${m.id}?album=${tripId}">Preview</a>`, link('edit', 'Edit'), link('teach', m.enrolled ? 'Re-teach camera' : 'Teach camera'), link('delmem', 'Delete'));
+  a.push(`<a href="/m/${m.id}?album=${tripId}">Preview</a>`, link('edit', 'Edit'), link('teach', m.enrolled ? 'Retrain camera' : 'Teach camera'), link('delmem', 'Delete'));
   return a.join('');
 }
 function renderMementos() {
@@ -292,7 +292,10 @@ document.addEventListener('click', async e => {
     if (act === 'restore') { await api(`/api/mementos/${id}/access`, { method: 'POST', body: { active: true } }); load(); }
     if (act === 'takeback' && confirm(`Take this memento back from ${m.holder.name}? It leaves their shelf and returns to yours, so you can give it to someone else.`)) { await api(`/api/mementos/${id}/reclaim`, { method: 'POST' }); load(); }
     if (act === 'edit') openMemento(m);
-    if (act === 'teach') { if (await teach(id, true)) { toast('Camera updated'); load(); } }
+    if (act === 'teach') {
+      if (m.enrolled && !confirm('Retrain this memento from scratch? It replaces the views it was taught and what it learned from scanning. To add views instead, use Teach more views on your Shelf.')) return;
+      if (await teach(id, true)) { toast('Camera retrained'); load(); }
+    }
     if (act === 'delmem' && confirm('Delete this memento? Whoever has it loses access to the photos. This cannot be undone.')) { await api(`/api/mementos/${id}`, { method: 'DELETE' }); load(); }
   } catch (err) { toast(err.message); }
 });

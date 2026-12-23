@@ -18,6 +18,11 @@
     <div class="progress" style="margin-top:8px"><div id="meter"></div></div>
     <p class="muted small" id="hint" style="margin-bottom:0">Fill the dashed box with the souvenir and hold steady.</p>
   </div>
+  <div class="card hide" id="ask" style="margin-top:12px;border-color:var(--gold)">
+    <b id="askQ">Is this your memento?</b>
+    <p class="muted small" style="margin:4px 0 10px">It's close but not sure. If you say yes, Memento learns this view and recognizes it faster next time.</p>
+    <div class="row"><button class="primary" id="askYes">Yes, that's it</button><button id="askNo">No</button></div>
+  </div>
   <div class="card hide" id="empty">
     <b>No mementos to recognize here yet</b>
     <p class="muted small">Visiting? Ask your host to open the memento on their Shelf and set <b>Who can scan it</b> to <b>Anyone at my home</b>, then check again. To add your own, open an album and choose <b>Add a memento</b>.</p>
@@ -30,6 +35,9 @@ import { $, api, toast, getLocation, mountChrome, signInUrl } from '/common.js';
 const MATCH = 0.72;   // similarity needed to count a frame as a match
 const MARGIN = 0.03;  // how far the best must beat the runner-up
 const HOLD = 3;       // matching frames in a row before opening the album
+const AUTO = 0.84;    // a match this strong is saved as a learned view
+const NEAR = 0.6;     // below a match but this close to one of your own: ask "Is this…?"
+const NEAR_HOLD = 6;  // near-miss frames in a row before asking (about 1.5 seconds)
 
 let objects = [], loc = null;
 
@@ -47,6 +55,11 @@ async function refresh() {
     : '';
   $('#empty').classList.toggle('hide', objects.length > 0);
   return objects.length;
+}
+
+// Save a view to the memento's learned pool. Best effort: never holds up opening the album.
+function learn(id, vector, kind) {
+  return Promise.race([api(`/api/mementos/${id}/learn`, { method: 'POST', body: { vector, kind } }).catch(() => {}), new Promise(r => setTimeout(r, 1500))]);
 }
 
 async function open(match) {
@@ -73,7 +86,17 @@ async function main() {
   await refresh();
   await loadModel(p => { $('#best').textContent = `Loading the recognition model… ${p}%`; });
   $('#best').textContent = 'Looking…';
-  let streak = 0, last = null;
+  let streak = 0, last = null, bestVec = null, bestScore = 0;
+  let near = 0, nearId = null, nearVec = null, nearScore = 0, asking = null;
+  const muted = new Map();  // mementos you said "No" to, briefly
+  const hideAsk = () => { asking = null; $('#ask').classList.add('hide'); };
+  $('#askNo').onclick = () => { if (asking) muted.set(asking.id, Date.now() + 15000); hideAsk(); near = 0; };
+  $('#askYes').onclick = async () => {
+    if (!asking) return;
+    const a = asking; $('#askYes').disabled = true;
+    await learn(a.id, a.vec, 'confirm');
+    if (!(await open(a))) { $('#askYes').disabled = false; hideAsk(); }
+  };
   while (true) {
     if (!objects.length) { $('#best').textContent = 'Nothing to recognize yet'; $('#meter').style.width = '0'; $('#score').textContent = ''; await new Promise(r => setTimeout(r, 800)); continue; }
     const vec = await embed(grabFrame($('#video'), $('#canvas')));
@@ -83,8 +106,23 @@ async function main() {
     $('#score').textContent = `${Math.round(top.score * 100)}%`;
     $('#best').textContent = sure ? `${top.label} · ${top.trip}` : 'Looking…';
     streak = sure && last === top.id ? streak + 1 : sure ? 1 : 0;
+    if (sure && (streak === 1 || top.score > bestScore)) { bestScore = top.score; bestVec = vec; }
     last = sure ? top.id : null;
-    if (streak >= HOLD) { if (await open(top)) return; streak = 0; }
+    if (streak >= HOLD) {
+      if (top.mine && bestScore >= AUTO) await learn(top.id, bestVec, 'auto');
+      if (await open(top)) return; streak = 0;
+    }
+    // Near miss on one of your own mementos: after a moment, ask instead of giving up.
+    const close = !sure && top.mine && top.score >= NEAR && !(muted.get(top.id) > Date.now());
+    if (close && nearId === top.id) { near++; if (top.score > nearScore) { nearScore = top.score; nearVec = vec; } }
+    else if (close) { near = 1; nearId = top.id; nearScore = top.score; nearVec = vec; }
+    else if (!asking) { near = 0; nearId = null; }
+    if (!asking && near >= NEAR_HOLD) {
+      asking = { id: top.id, label: top.label, trip: top.trip, mine: true, vec: nearVec };
+      $('#askQ').textContent = `Is this ${top.label || 'your memento'}${top.trip ? ` · ${top.trip}` : ''}?`;
+      $('#askYes').disabled = false; $('#ask').classList.remove('hide');
+    }
+    if (sure && asking) hideAsk();
     await new Promise(r => setTimeout(r, 150));
   }
 }

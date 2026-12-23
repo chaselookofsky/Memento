@@ -178,8 +178,11 @@ function openDetail(m) {
     <div class="row" style="margin:14px 0">
       ${m.active ? `<a class="btn primary" href="/m/${m.id}">Play album</a>` : ''}
       ${m.trip_id ? `<a class="btn" href="/album/${m.trip_id}">Open album</a>` : ''}
-      ${m.active ? `<button data-photo>${m.photo ? 'Change photo' : 'Add photo'}</button><button data-teach>${m.enrolled ? 'Teach camera here' : 'Teach camera'}</button>` : ''}
+      ${m.active ? `<button data-photo>${m.photo ? 'Change photo' : 'Add photo'}</button>${m.enrolled ? '' : '<button data-teach>Teach camera</button>'}` : ''}
     </div>
+    ${m.active && m.enrolled ? `<h3>Recognition</h3>
+    <p class="muted small" style="margin-top:0">${m.taught} view${m.taught === 1 ? '' : 's'} you taught · ${m.learned} learned from scanning. Scanning keeps improving it on its own.</p>
+    <div class="row" style="margin-bottom:14px"><button data-teach>Teach more views</button><button data-retrain>Retrain from scratch</button></div>` : ''}
     ${m.active ? `<h3>Who can scan it</h3>
     <label class="opt" style="margin:0;color:var(--ink);font-size:15px"><input type="radio" name="vis" value="private" ${m.visibility !== 'home' ? 'checked' : ''}><span><b>Only me</b><br><span class="muted small">Plays only on your phone.</span></span></label>
     <label class="opt" style="margin:0;color:var(--ink);font-size:15px"><input type="radio" name="vis" value="home" ${m.visibility === 'home' ? 'checked' : ''}><span><b>Anyone at my home</b><br><span class="muted small">Guests with Memento can scan it while they're at your home. They see the album's visible photos for 6 hours.</span></span></label>
@@ -192,11 +195,13 @@ function openDetail(m) {
     if (e.target.closest('[data-photo]')) { pickPhoto(m.id, close); return; }
     if (e.target.closest('[data-share]')) { close(); await startShare(m, Number(document.getElementById('shareMins')?.value || 120)).catch(err => toast(err.message)); return; }
     if (e.target.closest('[data-stopshare]')) { close(); await stopShare(m.id).catch(err => toast(err.message)); return; }
-    if (e.target.closest('[data-teach]')) {
+    const retrain = !!e.target.closest('[data-retrain]');
+    if (e.target.closest('[data-teach]') || retrain) {
+      if (retrain && !confirm('Retrain from scratch? This replaces every view you taught and everything it learned from scanning. Do it with the memento in front of you.')) return;
       close();
-      const r = await teachObject({ title: `Teach the camera: ${esc(m.label || 'memento')}`, intro: 'Do this where it lives in your home, so scanning recognizes it in your light. Fill the dashed box, press Start, then move slowly around it.' });
+      const r = await teachObject({ title: `${retrain ? 'Retrain' : 'Teach'} the camera: ${esc(m.label || 'memento')}`, intro: 'Do this where it lives in your home, so scanning recognizes it in your light. Fill the dashed box, press Start, then move slowly around it.' });
       if (!r) return;
-      await api(`/api/mementos/${m.id}/embeddings`, { method: 'POST', body: { vectors: r.vectors } });
+      await api(`/api/mementos/${m.id}/embeddings`, { method: 'POST', body: { vectors: r.vectors, replace: retrain } });
       if (!m.photo && r.photo) { const fd = new FormData(); fd.append('photo', r.photo, 'memento.jpg'); await api(`/api/mementos/${m.id}/photo`, { method: 'POST', body: fd }).catch(() => {}); }
       toast('Camera updated. Try it from Scan.'); load(); return;
     }

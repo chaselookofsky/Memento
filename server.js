@@ -62,6 +62,7 @@ addCol('keys', 'holder_id', 'TEXT');       // whose shelf it is on; null while a
 addCol('keys', 'active', 'INTEGER DEFAULT 1'); // the owner can remove and restore the holder's access
 addCol('keys', 'invite_token', 'TEXT');
 addCol('keys', 'claimed_at', 'INTEGER');
+addCol('keys', 'learned', 'TEXT');         // views picked up while scanning, kept apart from the taught ones
 addCol('replies', 'user_id', 'TEXT');
 addCol('groups', 'user_id', 'TEXT');
 addCol('trips', 'summary', 'TEXT');                 // {headline, text, highlights[], source: 'ai'|'auto'|'edited'}
@@ -612,10 +613,41 @@ app.post('/api/mementos/:id/embeddings', requireUser, (req, res) => {
   const vecs = Array.isArray(req.body.vectors) ? req.body.vectors.filter(v => Array.isArray(v) && v.length >= 64 && v.length <= 2048).slice(0, 40) : [];
   if (!vecs.length) return res.status(400).json({ error: 'No images captured.' });
   const round = v => v.map(x => Math.round(x * 1e4) / 1e4);
-  // Re-teaching adds views (for example, in the recipient's own lighting), keeping the newest 40.
+  // "Teach more" adds views (for example, in the recipient's own lighting), keeping the newest 40 taught views.
+  // "Retrain from scratch" (replace) starts over and also forgets everything learned while scanning.
   const prior = req.body.replace ? [] : JSON.parse(m.embeddings || '[]');
-  db.prepare('UPDATE keys SET embeddings=? WHERE id=?').run(JSON.stringify([...prior, ...vecs.map(round)].slice(-40)), m.id);
+  db.prepare('UPDATE keys SET embeddings=? WHERE id=?').run(JSON.stringify([...prior, ...vecs.map(round)].slice(-TAUGHT_MAX)), m.id);
+  if (req.body.replace) db.prepare('UPDATE keys SET learned=NULL WHERE id=?').run(m.id);
   res.json({ ok: true });
+});
+
+// Learning while scanning. Taught views are never touched; learned views live in their own pool of up to 30.
+// Confirmed near misses ("Yes, that's it") take priority: confident auto-matches fill the rest and are dropped first.
+const TAUGHT_MAX = 40, LEARNED_MAX = 30;
+const dot = (a, b) => { let x = 0; for (let i = 0; i < a.length; i++) x += a[i] * b[i]; return x; };
+app.post('/api/mementos/:id/learn', requireUser, (req, res) => {
+  const u = currentUser(req), m = mementoRow(req.params.id);
+  // Only the person whose shelf it's on teaches it by scanning, so guests can't skew someone else's memento.
+  if (!m || m.holder_id !== u.id || !m.active || !m.embeddings) return res.status(404).json({ error: 'Not found' });
+  if (limited('learn', u.id, 120, 3600e3)) return res.status(429).json({ error: 'Too many updates; try later.' });
+  const kind = req.body.kind === 'confirm' ? 'confirm' : 'auto';
+  const taught = JSON.parse(m.embeddings);
+  const v = req.body.vector;
+  if (!Array.isArray(v) || v.length !== taught[0]?.length || !v.every(Number.isFinite)) return res.status(400).json({ error: 'Bad view.' });
+  const n = Math.hypot(...v) || 1, vec = v.map(x => Math.round(x / n * 1e4) / 1e4);
+  let pool = JSON.parse(m.learned || '[]');
+  // Skip a view that's nearly identical to one we already have: it adds nothing.
+  // A confirmed view can upgrade a matching auto one, so it's protected from being dropped.
+  const twin = pool.find(p => dot(p.v, vec) > 0.97);
+  if (twin) { if (kind === 'confirm' && twin.k !== 'confirm') { twin.k = 'confirm'; twin.t = Date.now(); } }
+  else if (kind === 'confirm' || !taught.some(t => dot(t, vec) > 0.97)) pool.push({ v: vec, k: kind, t: Date.now() });
+  while (pool.length > LEARNED_MAX) {
+    const autos = pool.filter(p => p.k === 'auto');
+    const drop = (autos.length ? autos : pool).reduce((a, b) => (b.t < a.t ? b : a));
+    pool = pool.filter(p => p !== drop);
+  }
+  db.prepare('UPDATE keys SET learned=? WHERE id=?').run(JSON.stringify(pool), m.id);
+  res.json({ ok: true, learned: pool.length });
 });
 app.post('/api/mementos/:id/photo', requireUser, upload.single('photo'), async (req, res) => {
   const m = touchableMemento(req, req.params.id);
@@ -696,12 +728,13 @@ app.get('/api/shelf', requireUser, (req, res) => {
   const u = currentUser(req);
   const mementos = db.prepare(`
     SELECT k.id, k.label, k.from_name, k.photo, k.active, k.created_at, k.visibility, k.share_until, k.embeddings IS NOT NULL AS enrolled,
+           COALESCE(json_array_length(k.embeddings), 0) AS taught, COALESCE(json_array_length(k.learned), 0) AS learned,
            t.id AS trip_id, t.title AS trip, t.recap, t.cover_photo, t.owner_id, o.name AS owner_name
     FROM keys k JOIN trips t ON t.id=k.trip_id JOIN users o ON o.id=t.owner_id
     WHERE k.holder_id=? ORDER BY COALESCE(k.claimed_at, k.created_at) DESC`).all(u.id).map(m => {
     const recap = JSON.parse(m.recap || '{}'), mine = m.owner_id === u.id;
     const cover = m.active ? (m.cover_photo && db.prepare('SELECT guest_safe FROM photos WHERE id=?').get(m.cover_photo)?.guest_safe ? m.cover_photo : firstPhoto(m.trip_id)) : null;
-    return { id: m.id, label: m.label, from_name: m.from_name, active: !!m.active, enrolled: !!m.enrolled, mine, visibility: m.visibility || 'private',
+    return { id: m.id, label: m.label, from_name: m.from_name, active: !!m.active, enrolled: !!m.enrolled, taught: m.taught, learned: m.learned, mine, visibility: m.visibility || 'private',
       sharing_until: m.visibility === 'travel' && m.share_until > Date.now() ? m.share_until : null,
       trip_id: mine ? m.trip_id : null, trip: m.trip, from: mine ? null : (m.from_name || m.owner_name), start: recap.start || null,
       photo: m.photo ? `/memento/m_${m.id}.jpg?v=${m.photo}` : null, cover: cover ? `/media/${cover}_t.jpg` : null,
@@ -755,15 +788,15 @@ app.get('/api/objects', requireUser, (req, res) => {
   const lat = Number(req.query.lat), lng = Number(req.query.lng);
   const here = Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
   const distance = home && here ? hav(home, here) : null;
-  const rows = db.prepare(`SELECT k.id, k.label, k.embeddings, t.title FROM keys k JOIN trips t ON t.id=k.trip_id
+  const rows = db.prepare(`SELECT k.id, k.label, k.embeddings, k.learned, t.title FROM keys k JOIN trips t ON t.id=k.trip_id
     WHERE k.holder_id=? AND k.active=1 AND k.embeddings IS NOT NULL`).all(u.id);
-  const objects = rows.map(r => ({ id: r.id, label: r.label, trip: r.title, vectors: JSON.parse(r.embeddings), mine: true }));
+  const objects = rows.map(r => ({ id: r.id, label: r.label, trip: r.title, vectors: [...JSON.parse(r.embeddings), ...JSON.parse(r.learned || '[]').map(p => p.v)], mine: true }));
   // Guests get only what's needed to match: no names or titles until a scan succeeds on the spot.
   let nearby = 0;
   if (here && !limited('nearby', u.id, 60, 600e3)) {
-    for (const k of db.prepare(`SELECT k.id, k.embeddings, k.home, k.visibility FROM keys k WHERE ${SHAREABLE} AND k.embeddings IS NOT NULL AND k.holder_id IS NOT NULL AND k.holder_id<>?`).all(Date.now(), u.id)) {
+    for (const k of db.prepare(`SELECT k.id, k.embeddings, k.learned, k.home, k.visibility FROM keys k WHERE ${SHAREABLE} AND k.embeddings IS NOT NULL AND k.holder_id IS NOT NULL AND k.holder_id<>?`).all(Date.now(), u.id)) {
       if (hav(JSON.parse(k.home), here) <= shareRadius(k)) {
-        objects.push({ id: k.id, label: 'A memento here', trip: k.visibility === 'travel' ? 'Shared by someone nearby' : 'Shared by your host', vectors: JSON.parse(k.embeddings), mine: false });
+        objects.push({ id: k.id, label: 'A memento here', trip: k.visibility === 'travel' ? 'Shared by someone nearby' : 'Shared by your host', vectors: [...JSON.parse(k.embeddings), ...JSON.parse(k.learned || '[]').map(p => p.v)], mine: false });
         nearby++;
       }
     }
