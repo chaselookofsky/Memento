@@ -4,10 +4,11 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Shelf · Memento</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png"><link rel="icon" type="image/png" sizes="64x64" href="/assets/favicon-64.png"><link rel="apple-touch-icon" href="/assets/apple-touch-icon.png"><link rel="manifest" href="/site.webmanifest">
 <style>
   .chips { display: flex; gap: 8px; overflow-x: auto; padding: 2px 0 10px; margin: 0 -16px; padding-left: 16px; padding-right: 16px; scrollbar-width: none; }
   .chips::-webkit-scrollbar { display: none; }
-  .chip { flex: none; padding: 7px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); font: 500 14px Inter, sans-serif; color: var(--ink); cursor: pointer; white-space: nowrap; }
+  .chip { flex: none; padding: 7px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); font: 500 14px var(--sans); color: var(--ink); cursor: pointer; white-space: nowrap; }
   .chip.on { background: var(--ink); color: #fff; border-color: var(--ink); }
   .chip.add { border-style: dashed; color: var(--muted); }
   .shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 22px 14px; margin-top: 8px; }
@@ -34,7 +35,7 @@
 </head>
 <body>
 <div class="wrap" id="page">
-  <header id="nav" class="top"><a class="brand" href="/">Memento</a></header>
+  <header id="nav" class="top"><a class="brand" href="/"><img src="/assets/mark-color.png" alt="">Memento</a></header>
   <div class="row"><h1 class="grow" style="margin:0">Shelf</h1><button id="selectBtn">Select</button></div>
   <p class="muted small" id="count" style="margin-top:-4px"></p>
   <div id="sharing" style="margin-top:10px"></div>
@@ -173,7 +174,7 @@ function openDetail(m) {
     <div class="hero" style="${img ? `background-image:url('${img}')` : ''}"></div>
     <h2>${esc(m.label || 'Untitled')}</h2>
     <div class="muted small">${esc(m.trip)}${yr(m)}${m.from ? ` · from ${esc(m.from)}` : ''}</div>
-    ${m.active ? '' : '<p class="small" style="color:#a3401c">The owner has removed access to this album\'s photos.</p>'}
+    ${m.active ? '' : '<p class="small" style="color:#9B3B2A">The owner has removed access to this album\'s photos.</p>'}
     <div class="row" style="margin:14px 0">
       ${m.active ? `<a class="btn primary" href="/m/${m.id}">Play album</a>` : ''}
       ${m.trip_id ? `<a class="btn" href="/album/${m.trip_id}">Open album</a>` : ''}

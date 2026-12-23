@@ -4,12 +4,13 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Album · Memento</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png"><link rel="icon" type="image/png" sizes="64x64" href="/assets/favicon-64.png"><link rel="apple-touch-icon" href="/assets/apple-touch-icon.png"><link rel="manifest" href="/site.webmanifest">
 <style>
   .mem { display: flex; gap: 12px; border-top: 1px solid var(--line); padding: 14px 0; }
   .mem:first-child { border-top: 0; }
   .mem .pic { width: 64px; height: 64px; border-radius: 10px; background: #e9e1d3 center/cover; flex: none; }
   .status { font-size: 13px; margin: 2px 0 6px; }
-  .status.ok { color: var(--ok); } .status.wait { color: #a5741c; } .status.off { color: #a3401c; }
+  .status.ok { color: var(--ok); } .status.wait { color: #8A6416; } .status.off { color: #9B3B2A; }
   .acts { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 14px; }
   .choice { display: flex; gap: 8px; margin-top: 6px; }
   .drag-ghost { opacity: .35; }
@@ -21,11 +22,11 @@
 </head>
 <body>
 <div class="wrap">
-  <header id="nav" class="top"><a class="brand" href="/">Memento</a></header>
+  <header id="nav" class="top"><a class="brand" href="/"><img src="/assets/mark-color.png" alt="">Memento</a></header>
   <p class="small" style="margin:-4px 0 10px"><a href="/albums">← All albums</a></p>
 
   <div class="card">
-    <input id="title" style="font:650 24px Fraunces,serif;border:0;padding:0;background:none" maxlength="120">
+    <input id="title" style="font:650 24px var(--serif);border:0;padding:0;background:none" maxlength="120">
     <div class="muted small" id="dates"></div>
     <div class="stats" id="stats"></div>
     <div class="muted small" id="places"></div>

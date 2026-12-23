@@ -49,7 +49,7 @@ export function mountChrome(active, { scan = true } = {}) {
   if (nav) {
     const link = (href, label, key) => `<a href="${href}" class="${active === key ? 'on' : ''}">${label}</a>`;
     nav.className = 'top navbar';
-    nav.innerHTML = `<a class="brand" href="/">Memento</a>
+    nav.innerHTML = `<a class="brand" href="/"><img src="/assets/mark-color.png" alt="">Memento</a>
       <nav class="tabs">${link('/shelf', 'Shelf', 'shelf')}${link('/albums', 'Albums', 'albums')}${link('/account', 'Account', 'account')}</nav>`;
   }
   if (scan && !document.querySelector('.scanbar')) {

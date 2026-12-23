@@ -5,33 +5,41 @@
 <title>Memento · Every souvenir has a story</title>
 <meta name="description" content="Point your phone at a souvenir and the photos from where it came from play.">
 <link rel="stylesheet" href="/style.css">
-<meta name="theme-color" content="#14110e">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png"><link rel="icon" type="image/png" sizes="64x64" href="/assets/favicon-64.png"><link rel="apple-touch-icon" href="/assets/apple-touch-icon.png"><link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#123D2D">
 <style>
   body { background: var(--paper); }
   /* ----- Hero ----- */
-  .hero { position: relative; min-height: 100svh; display: flex; flex-direction: column; color: #fff; overflow: hidden; background: #14110e; }
+  .hero { position: relative; min-height: 100svh; display: flex; flex-direction: column; color: #fff; overflow: hidden; background: #0B1A13; }
   .hero video, .hero .poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-  .hero .shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(20,17,14,.55) 0%, rgba(20,17,14,.25) 40%, rgba(20,17,14,.85) 100%); }
+  .hero .shade { position: absolute; inset: 0; background:
+    linear-gradient(180deg, rgba(12,43,31,.70) 0%, rgba(12,43,31,.25) 38%, rgba(12,43,31,.55) 66%, rgba(9,31,22,.96) 100%); }
   .hero header { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: calc(14px + env(safe-area-inset-top)) 18px 0; max-width: 1100px; width: 100%; margin: 0 auto; }
-  .hero .brand { color: #fff; }
-  .hero .tabs { background: rgba(255,255,255,.16); }
-  .hero .tabs a { color: #fff; }
-  .hero .ghost { color: #fff; background: rgba(255,255,255,.14); border-color: rgba(255,255,255,.35); }
+  .hero .brand { color: var(--paper); font-size: 25px; }
+  .hero .brand img { width: 36px; height: 36px; }
+  .hero .tabs { background: rgba(248,244,233,.12); }
+  .hero .tabs a { color: var(--paper); }
+  .hero .ghost { color: var(--paper); background: rgba(248,244,233,.08); border-color: rgba(248,244,233,.4); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+  .hero .eyebrow { color: var(--gold); margin-bottom: 16px; display: block; }
   .hero .copy { position: relative; margin: auto auto 0; max-width: 1100px; width: 100%; padding: 0 18px calc(64px + env(safe-area-inset-bottom)); }
-  .hero h1 { font-size: clamp(38px, 8vw, 72px); color: #fff; max-width: 13ch; margin-bottom: 14px; }
-  .hero p.lead { font-size: clamp(17px, 2.4vw, 21px); color: #eee4d8; max-width: 34ch; margin: 0 0 22px; }
+  .hero h1 { font-size: clamp(42px, 8.4vw, 84px); font-weight: 400; color: var(--paper); max-width: 12ch; margin-bottom: 18px; line-height: 1.02; letter-spacing: -.02em; }
+  .hero h1 em { font-style: italic; color: var(--gold); }
+  .hero p.lead { font-size: clamp(17px, 2.3vw, 20px); font-weight: 300; color: #E9E3D3; max-width: 36ch; margin: 0 0 28px; }
   .hero .cta { display: flex; gap: 10px; flex-wrap: wrap; }
-  .hero .cta .btn { padding: 13px 22px; font-size: 16px; }
-  .scrollcue { position: absolute; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom)); transform: translateX(-50%); color: #d8ccbd; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; }
-  .scrollcue::after { content: ''; display: block; width: 1px; height: 22px; background: #d8ccbd; margin: 6px auto 0; animation: cue 1.8s ease-in-out infinite; transform-origin: top; }
+  .hero .cta .btn { padding: 14px 26px; font-size: 16px; }
+  .scrollcue { position: absolute; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom)); transform: translateX(-50%); color: #CFC6B2; font-size: 11px; letter-spacing: .24em; text-transform: uppercase; }
+  .scrollcue::after { content: ''; display: block; width: 1px; height: 22px; background: var(--gold); margin: 6px auto 0; animation: cue 1.8s ease-in-out infinite; transform-origin: top; }
   @keyframes cue { 0% { transform: scaleY(0); } 50% { transform: scaleY(1); } 100% { transform: scaleY(0); transform-origin: bottom; } }
   body.has-scanbar .scrollcue { display: none; }
 
   /* ----- How it works ----- */
-  .how { max-width: 1100px; margin: 0 auto; padding: 72px 18px 40px; }
-  .how > h2 { font-size: clamp(28px, 5vw, 40px); max-width: 18ch; }
-  .how > p { color: var(--muted); max-width: 46ch; }
+  .how { max-width: 1100px; margin: 0 auto; padding: 96px 18px 40px; }
+  .how > .eyebrow, .uses .eyebrow { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+  .how > .eyebrow::before, .uses .eyebrow::before { content: ''; width: 28px; height: 1px; background: var(--gold); }
+  .how > h2 { font-size: clamp(32px, 5.4vw, 50px); font-weight: 400; max-width: 16ch; letter-spacing: -.015em; }
+  .how > h2 em, .uses h2 em { font-style: italic; color: var(--gold-ink); }
+  .how > p { color: var(--muted); max-width: 46ch; font-size: 17px; font-weight: 300; }
   .story { display: grid; grid-template-columns: 1fr; position: relative; }
   .stage { position: sticky; top: calc(10px + env(safe-area-inset-top)); z-index: 2; display: grid; place-items: center; padding: 10px 0; height: 46svh;
     background: var(--paper); }
@@ -41,9 +49,10 @@
   .step { min-height: 56svh; display: flex; flex-direction: column; justify-content: center; padding: 20px 4px; opacity: .3; transition: opacity .5s; }
   .steps { padding-bottom: 20svh; }
   .step.on { opacity: 1; }
-  .step .num { font: 650 14px Inter, sans-serif; color: var(--accent); letter-spacing: .06em; text-transform: uppercase; margin-bottom: 8px; }
-  .step h3 { font-size: clamp(24px, 4vw, 32px); margin-bottom: 10px; }
-  .step p { color: #4a423a; font-size: 17px; max-width: 40ch; margin: 0; }
+  .step .num { font: 500 12px var(--sans); color: var(--gold-ink); letter-spacing: .24em; text-transform: uppercase; margin-bottom: 12px; display: flex; align-items: center; gap: 10px; }
+  .step .num::before { content: ''; width: 18px; height: 1px; background: var(--gold); }
+  .step h3 { font-size: clamp(26px, 4vw, 36px); font-weight: 400; margin-bottom: 12px; }
+  .step p { color: #3E4A42; font-size: 17px; font-weight: 300; max-width: 40ch; margin: 0; }
   @media (min-width: 860px) {
     .story { grid-template-columns: 1fr 1fr; gap: 40px; }
     .stage { order: 2; height: 100svh; top: 0; background: none; }
@@ -53,13 +62,13 @@
   }
 
   /* ----- Phone mockup and its screens ----- */
-  .phone { position: relative; height: 100%; max-height: 600px; aspect-ratio: 9/19; border-radius: 38px; background: #1d1915; padding: 9px;
-    box-shadow: 0 30px 60px -28px rgba(50,30,10,.55), inset 0 0 0 2px #3a332c; }
-  .phone::before { content: ''; position: absolute; top: 15px; left: 50%; width: 30%; height: 18px; transform: translateX(-50%); background: #1d1915; border-radius: 99px; z-index: 5; }
+  .phone { position: relative; height: 100%; max-height: 600px; aspect-ratio: 9/19; border-radius: 38px; background: #10241B; padding: 9px;
+    box-shadow: 0 40px 70px -30px rgba(12,43,31,.6), inset 0 0 0 2px #2B4A3C; }
+  .phone::before { content: ''; position: absolute; top: 15px; left: 50%; width: 30%; height: 18px; transform: translateX(-50%); background: #10241B; border-radius: 99px; z-index: 5; }
   .screen { position: relative; width: 100%; height: 100%; border-radius: 30px; overflow: hidden; background: var(--paper); }
   .scr { position: absolute; inset: 0; padding: 40px 12px 12px; opacity: 0; transform: scale(.97); transition: opacity .6s, transform .6s; font-size: 11px; }
   .scr.on { opacity: 1; transform: none; }
-  .scr .t { font: 650 16px Fraunces, serif; margin-bottom: 4px; }
+  .scr .t { font: 500 16px var(--serif); margin-bottom: 4px; }
   .scr .m { color: var(--muted); font-size: 10px; margin-bottom: 8px; }
   .ph-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
   .ph-grid i { aspect-ratio: 1; border-radius: 5px; display: block; }
@@ -69,7 +78,7 @@
   .g4 { background: linear-gradient(140deg, #cfe2c4, #6c9a5f 60%, #36563a); }
   .g5 { background: linear-gradient(190deg, #ffd9a8, #e2836a 50%, #6b3f61); }
   .g6 { background: linear-gradient(150deg, #d9d3ea, #8c80b8 60%, #45406c); }
-  .chip { display: inline-block; background: #efe5d6; color: var(--accent); border-radius: 99px; padding: 3px 8px; font-size: 9px; font-weight: 600; margin: 0 3px 4px 0; }
+  .chip { display: inline-block; background: var(--gold-soft); color: var(--gold-ink); border-radius: 99px; padding: 3px 8px; font-size: 9px; font-weight: 600; margin: 0 3px 4px 0; }
   .camv { position: absolute; inset: 0; background: radial-gradient(circle at 50% 70%, #6b5844, #2a221b 70%); }
   .camv .shelf { position: absolute; left: 0; right: 0; top: 62%; height: 10px; background: linear-gradient(#c99f74, #8a6440); }
   .orn { position: absolute; left: 50%; top: 46%; width: 74px; height: 74px; margin-left: -37px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #ffd88a, #c98a1e 60%, #7a4c0c); box-shadow: 0 10px 18px -6px rgba(0,0,0,.6); }
@@ -82,21 +91,21 @@
   .bar { position: absolute; left: 14px; right: 14px; bottom: 16px; background: rgba(255,253,248,.95); border-radius: 12px; padding: 8px 10px; font-size: 10px; }
   .bar b { display: block; font-size: 11px; }
   .bar .p { height: 4px; background: var(--line); border-radius: 9px; margin-top: 6px; overflow: hidden; }
-  .bar .p::after { content: ''; display: block; height: 100%; width: 0; background: var(--accent); }
+  .bar .p::after { content: ''; display: block; height: 100%; width: 0; background: var(--gold); }
   .scr.on .bar .p::after { animation: fill 2.4s ease-out infinite; }
   @keyframes fill { to { width: 100%; } }
-  .play { position: absolute; inset: 0; background: #14110e; color: #fff; display: flex; flex-direction: column; justify-content: flex-end; padding: 16px; }
+  .play { position: absolute; inset: 0; background: #0B1A13; color: #fff; display: flex; flex-direction: column; justify-content: flex-end; padding: 16px; }
   .play .bg { position: absolute; inset: 0; }
   .scr.on .play .bg { animation: kb 6s ease-out infinite alternate; }
   @keyframes kb { from { transform: scale(1); } to { transform: scale(1.12) translate(-3%, -2%); } }
-  .play .cap { position: relative; font: 650 17px Fraunces, serif; text-shadow: 0 2px 8px rgba(0,0,0,.5); }
-  .play .cap small { display: block; font: 500 10px Inter, sans-serif; opacity: .85; margin-top: 3px; }
+  .play .cap { position: relative; font: 500 17px var(--serif); text-shadow: 0 2px 8px rgba(0,0,0,.5); }
+  .play .cap small { display: block; font: 500 10px var(--sans); opacity: .85; margin-top: 3px; }
   .dots { position: absolute; top: 40px; left: 14px; right: 14px; display: flex; gap: 3px; }
   .dots i { flex: 1; height: 2px; background: rgba(255,255,255,.35); border-radius: 2px; }
   .dots i:first-child { background: #fff; }
   .card-s { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px; margin-bottom: 8px; }
   .gift { width: 90px; height: 90px; margin: 4px auto 8px; border-radius: 50%; position: relative; background: radial-gradient(circle at 35% 30%, #ffd88a, #c98a1e 60%, #7a4c0c); }
-  .btn-s { display: block; text-align: center; background: var(--accent); color: #fff; border-radius: 99px; padding: 7px; font-weight: 600; margin-top: 8px; }
+  .btn-s { display: block; text-align: center; background: var(--green); color: var(--paper); border-radius: 99px; padding: 7px; font-weight: 600; margin-top: 8px; }
   .row-s { display: flex; gap: 8px; align-items: center; }
   .pic-s { width: 34px; height: 34px; border-radius: 8px; flex: none; }
   .okc { color: var(--ok); }
@@ -110,36 +119,43 @@
   .hiddenph::after { content: 'Private'; position: absolute; inset: 0; display: grid; place-items: center; background: rgba(30,25,20,.6); color: #fff; font-size: 8px; font-weight: 700; border-radius: 5px; }
 
   /* ----- Use cases: a sideways scroll ----- */
-  .uses { padding: 40px 0 10px; }
+  .uses { padding: 72px 0 10px; }
   .uses .head { max-width: 1100px; margin: 0 auto; padding: 0 18px; display: flex; align-items: flex-end; gap: 12px; }
-  .uses h2 { font-size: clamp(28px, 5vw, 40px); margin: 0; }
+  .uses h2 { font-size: clamp(32px, 5.4vw, 50px); font-weight: 400; margin: 0; letter-spacing: -.015em; }
   .uses .head p { color: var(--muted); margin: 6px 0 0; }
   .uses .arrows { margin-left: auto; display: none; gap: 8px; }
   .uses .arrows button { width: 42px; height: 42px; padding: 0; justify-content: center; font-size: 18px; }
   .rail { display: flex; gap: 14px; overflow-x: auto; scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch; scrollbar-width: none;
     padding: 18px max(18px, calc((100vw - 1100px) / 2 + 18px)) 26px; scroll-padding: 0 max(18px, calc((100vw - 1100px) / 2 + 18px)); }
   .rail::-webkit-scrollbar { display: none; }
-  .use { flex: 0 0 min(80vw, 320px); scroll-snap-align: start; background: var(--card); border: 1px solid var(--line); border-radius: 20px; overflow: hidden;
-    box-shadow: 0 14px 30px -24px rgba(60,40,20,.5); }
+  .use { flex: 0 0 min(80vw, 320px); scroll-snap-align: start; background: var(--card); border: 1px solid var(--line); border-radius: 22px; overflow: hidden; box-shadow: var(--shadow); }
   .use .art { height: 170px; display: grid; place-items: center; }
   .use .art svg { width: 132px; height: 132px; filter: drop-shadow(0 10px 12px rgba(60,40,20,.25)); }
   .use .body { padding: 16px 18px 20px; }
   .use .tag { margin-bottom: 8px; }
-  .use h3 { font-size: 21px; margin-bottom: 6px; }
-  .use p { margin: 0; color: #4a423a; font-size: 15.5px; }
-  .a1 { background: linear-gradient(160deg, #f4e1c6, #e9c79d); }
-  .a2 { background: linear-gradient(160deg, #d6e7ea, #a9cbd3); }
-  .a3 { background: linear-gradient(160deg, #e3ecdd, #b9d0ad); }
-  .a4 { background: linear-gradient(160deg, #f1e3e6, #dcbfc6); }
-  .a5 { background: linear-gradient(160deg, #e4e1f1, #c3bde0); }
+  .use h3 { font-size: 22px; font-weight: 500; margin-bottom: 8px; }
+  .use p { margin: 0; color: #3E4A42; font-size: 15.5px; font-weight: 300; }
+  .a1 { background: linear-gradient(160deg, #F6EBD3, #EBD7AE); }
+  .a2 { background: linear-gradient(160deg, #DCE6DE, #B9CDBF); }
+  .a3 { background: linear-gradient(160deg, #1D4A39, #123D2D); }
+  .a4 { background: linear-gradient(160deg, #F3E9DF, #E3D2C1); }
+  .a5 { background: linear-gradient(160deg, #E6E2D4, #CFC7AE); }
   .railhint { text-align: center; color: var(--muted); font-size: 13px; margin-top: -10px; }
   @media (min-width: 860px) { .uses .arrows { display: flex; } .railhint { display: none; } }
 
   /* ----- Closing ----- */
-  .closing { text-align: center; padding: 60px 18px 80px; }
-  body.has-scanbar .closing { padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
-  .closing h2 { font-size: clamp(28px, 5vw, 40px); }
-  .closing p { color: var(--muted); max-width: 40ch; margin: 0 auto 20px; }
+  .closing { text-align: center; padding: 96px 18px 90px; margin-top: 60px; color: var(--paper);
+    background: radial-gradient(120% 80% at 50% 0%, #1C4D3A 0%, var(--green) 45%, var(--green-deep) 100%); }
+  .closing img { width: 88px; height: 88px; margin-bottom: 22px; }
+  .closing h2 { font-size: clamp(32px, 5.4vw, 52px); font-weight: 400; color: var(--paper); letter-spacing: -.015em; }
+  .closing h2 em { font-style: italic; color: var(--gold); }
+  .closing p { color: #CFD8CF; font-weight: 300; font-size: 17px; max-width: 40ch; margin: 0 auto 28px; }
+  .closing .btn { padding: 14px 28px; font-size: 16px; }
+  footer.site { background: var(--green-deep); color: #9FB2A6; font-size: 13px; padding: 26px 18px; }
+  body.has-scanbar footer.site { padding-bottom: calc(130px + env(safe-area-inset-bottom)); }
+  footer.site .in { max-width: 1100px; margin: 0 auto; display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: center; justify-content: space-between; }
+  footer.site .brand { color: var(--paper); font-size: 19px; } footer.site .brand img { width: 26px; height: 26px; }
+  footer.site .tag-line { letter-spacing: .24em; text-transform: uppercase; font-size: 11px; color: var(--gold); }
   @media (prefers-reduced-motion: reduce) { .scr, .step { transition: none; } .scr.on * { animation: none !important; } }
 </style>
 </head>
@@ -151,14 +167,15 @@
   </video>
   <div class="shade"></div>
   <header>
-    <a class="brand" href="/">Memento</a>
+    <a class="brand" href="/"><img src="/assets/mark-on-dark.png" alt="">Memento</a>
     <div id="heroNav"><a class="btn ghost" href="/albums">Sign in</a></div>
   </header>
   <div class="copy">
-    <h1>Every souvenir has a story.</h1>
+    <span class="eyebrow">Bring your memories back</span>
+    <h1>Every souvenir has a <em>story.</em></h1>
     <p class="lead">Point your phone at the trinket on your shelf and the photos from where it came from start to play.</p>
     <div class="cta" id="cta">
-      <a class="btn primary" href="/albums?signup=1">Get started</a>
+      <a class="btn gold" href="/albums?signup=1">Get started</a>
       <a class="btn ghost" href="#how">See how it works</a>
     </div>
   </div>
@@ -166,7 +183,8 @@
 </section>
 
 <section class="how" id="how">
-  <h2>The keepsake becomes the key.</h2>
+  <div class="eyebrow">How it works</div>
+  <h2>The keepsake becomes <em>the key.</em></h2>
   <p>The magnet from Lisbon, the ornament from the Christmas market, the shell from the beach house. Memento links each one to the photos of the moment it came from.</p>
 
   <div class="story">
@@ -177,7 +195,7 @@
           <div class="m">Apr 2 – 6 · 5 days · 287 km</div>
           <span class="chip">Lisbon</span><span class="chip">Sintra</span><span class="chip">Porto</span>
           <div class="ph-grid" style="margin-top:6px"><i class="g1"></i><i class="g2"></i><i class="g3"></i><i class="g4"></i><i class="g5"></i><i class="g6"></i><i class="g2"></i><i class="g3"></i><i class="g1"></i></div>
-          <div class="card-s" style="margin-top:8px"><b style="font:650 12px Fraunces,serif">Lisbon to Porto in five days</b><div class="m" style="margin:2px 0 0">Your opening summary, from the dates and places.</div></div>
+          <div class="card-s" style="margin-top:8px"><b style="font:650 12px var(--serif)">Lisbon to Porto in five days</b><div class="m" style="margin:2px 0 0">Your opening summary, from the dates and places.</div></div>
         </div>
         <div class="scr" data-s="2" style="padding:0">
           <div class="camv"><div class="shelf"></div><div class="orn small"></div><div class="orn"></div><div class="orn small r"></div><div class="aimbox"></div></div>
@@ -190,7 +208,7 @@
         <div class="scr" data-s="4">
           <div class="t" style="text-align:center;margin-top:10px">Maya sent you a memento</div>
           <div class="gift"></div>
-          <div class="center" style="font:500 12px Fraunces,serif">Gold ornament from Vienna</div>
+          <div class="center" style="font:500 12px var(--serif)">Gold ornament from Vienna</div>
           <div class="card-s" style="margin-top:10px">“Grandma, we found this at the Christmas market and thought of you.”</div>
           <span class="btn-s">Claim it</span>
         </div>
@@ -237,7 +255,8 @@
 <section class="uses" id="uses">
   <div class="head">
     <div>
-      <h2>What will yours hold?</h2>
+      <div class="eyebrow">Ideas</div>
+      <h2>What will yours <em>hold?</em></h2>
       <p>A few of the ways people use Memento.</p>
     </div>
     <div class="arrows"><button id="railPrev" aria-label="Previous">←</button><button id="railNext" aria-label="Next">→</button></div>
@@ -250,7 +269,7 @@
           <path d="M38 6h18l14 44H52z" fill="#2f5f9e"/><path d="M82 6H64L50 50h18z" fill="#b5352a"/>
           <path d="M44 6h6l12 44h-6z" fill="#fff" opacity=".7"/><path d="M76 6h-6L58 50h6z" fill="#fff" opacity=".7"/>
           <circle cx="60" cy="78" r="34" fill="url(#gold)"/><circle cx="60" cy="78" r="26" fill="none" stroke="#fff3c9" stroke-width="2" opacity=".7"/>
-          <text x="60" y="85" text-anchor="middle" font-family="Fraunces, Georgia, serif" font-weight="700" font-size="19" fill="#6b420c">26.2</text>
+          <text x="60" y="85" text-anchor="middle" font-family="var(--serif)" font-weight="700" font-size="19" fill="#6b420c">26.2</text>
         </svg>
       </div>
       <div class="body">
@@ -336,10 +355,16 @@
 </section>
 
 <section class="closing">
-  <h2>Give your shelf something to say.</h2>
+  <img src="/assets/mark-on-dark.png" alt="">
+  <h2>Give your shelf <em>something to say.</em></h2>
   <p>Start with one album and one souvenir. It takes a few minutes.</p>
-  <a class="btn primary" id="closingCta" href="/albums?signup=1" style="padding:13px 24px;font-size:16px">Get started</a>
+  <a class="btn gold" id="closingCta" href="/albums?signup=1">Get started</a>
 </section>
+<footer class="site"><div class="in">
+  <a class="brand" href="/"><img src="/assets/mark-on-dark.png" alt="">Memento</a>
+  <span class="tag-line">Bring your memories back</span>
+  <span>© 2026 Memento</span>
+</div></footer>
 
 <script type="module">
 import { api, mountChrome } from '/common.js';
@@ -348,7 +373,7 @@ import { api, mountChrome } from '/common.js';
 api('/api/me').then(me => {
   if (!me.user) return;
   document.getElementById('heroNav').innerHTML = `<nav class="tabs"><a href="/shelf">Shelf</a><a href="/albums">Albums</a><a href="/account">Account</a></nav>`;
-  document.getElementById('cta').innerHTML = `<a class="btn primary" href="/shelf">Open my shelf</a><a class="btn ghost" href="#how">How it works</a>`;
+  document.getElementById('cta').innerHTML = `<a class="btn gold" href="/shelf">Open my shelf</a><a class="btn ghost" href="#how">How it works</a>`;
   const c = document.getElementById('closingCta'); c.href = '/albums'; c.textContent = 'Make an album';
   mountChrome(null);
 }).catch(() => {});

@@ -4,11 +4,12 @@
 <meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Memento</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png"><link rel="icon" type="image/png" sizes="64x64" href="/assets/favicon-64.png"><link rel="apple-touch-icon" href="/assets/apple-touch-icon.png"><link rel="manifest" href="/site.webmanifest">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<meta name="theme-color" content="#14110e">
+<meta name="theme-color" content="#123D2D">
 <style>
-  html, body { background: #14110e; color: #fff; height: 100%; overflow: hidden; }
+  html, body { background: #0B1A13; color: #fff; height: 100%; overflow: hidden; }
   #stage { position: fixed; inset: 0; }
   .slide { position: absolute; inset: 0; opacity: 0; transition: opacity 1.2s ease, transform .25s ease; display: grid; place-items: center; }
   #stage { touch-action: pan-y; }
@@ -25,10 +26,10 @@
   .panel .stat b { color: #fff; } .panel .stat span { color: #bcb1a4; }
   #map { height: min(26vh, 220px); border-radius: 14px; margin-top: 14px; }
   .intro { max-height: calc(100dvh - 60px); overflow: hidden; }
-  .lede { font: 500 clamp(17px, 3.6vw, 21px)/1.45 Fraunces, Georgia, serif; color: #f3ece2; margin: 6px 0 10px; }
+  .lede { font: 500 clamp(17px, 3.6vw, 21px)/1.45 var(--serif); color: #f3ece2; margin: 6px 0 10px; }
   .hl { list-style: none; padding: 0; margin: 0 auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 8px; }
   .hl li { background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.18); border-radius: 999px; padding: 5px 12px; font-size: 14px; color: #f3ece2; }
-  .msg { font: 500 clamp(22px, 4.4vw, 32px)/1.35 Fraunces, Georgia, serif; }
+  .msg { font: 500 clamp(22px, 4.4vw, 32px)/1.35 var(--serif); }
   .from { color: #d9cfc2; margin-top: 14px; font-size: 16px; }
   .when { position: absolute; left: 16px; bottom: calc(14px + env(safe-area-inset-bottom)); font-size: 13px; color: rgba(255,255,255,.8); text-shadow: 0 1px 4px #000; }
   #bar { position: fixed; top: calc(10px + env(safe-area-inset-top)); right: 10px; display: flex; gap: 8px; z-index: 10; transition: opacity .4s; }
@@ -129,8 +130,8 @@ function drawMap(node) {
   const route = data.recap.route;
   const m = L.map(node, { zoomControl: false, attributionControl: true, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, touchZoom: false, keyboard: false });
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 16, attribution: '© OpenStreetMap' }).addTo(m);
-  const line = L.polyline(route, { color: '#e07a4b', weight: 4 }).addTo(m);
-  (data.recap.places || []).forEach(p => L.circleMarker([p.lat, p.lng], { radius: 6, color: '#fff', fillColor: '#e07a4b', fillOpacity: 1, weight: 2 }).addTo(m).bindTooltip(p.name, { permanent: true, direction: 'top', offset: [0, -6] }));
+  const line = L.polyline(route, { color: '#D9A441', weight: 4 }).addTo(m);
+  (data.recap.places || []).forEach(p => L.circleMarker([p.lat, p.lng], { radius: 6, color: '#fff', fillColor: '#D9A441', fillOpacity: 1, weight: 2 }).addTo(m).bindTooltip(p.name, { permanent: true, direction: 'top', offset: [0, -6] }));
   m.fitBounds(line.getBounds(), { padding: [30, 30], maxZoom: 12 });
 }
 

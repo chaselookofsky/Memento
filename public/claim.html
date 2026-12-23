@@ -4,13 +4,14 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>A memento for you · Memento</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png"><link rel="icon" type="image/png" sizes="64x64" href="/assets/favicon-64.png"><link rel="apple-touch-icon" href="/assets/apple-touch-icon.png"><link rel="manifest" href="/site.webmanifest">
 <style>
   .gift { aspect-ratio: 1; max-width: 260px; margin: 6px auto 16px; border-radius: 16px; background: #e9e1d3 center/cover; box-shadow: 0 10px 24px -12px rgba(60,40,20,.5); }
 </style>
 </head>
 <body>
 <div class="wrap" style="max-width:440px">
-  <div class="top"><a class="brand" href="/">Memento</a></div>
+  <div class="top"><a class="brand" href="/"><img src="/assets/mark-color.png" alt="">Memento</a></div>
   <div class="card center" id="intro"><p class="muted">Opening your invite…</p></div>
 
   <div class="card hide" id="auth">
@@ -48,7 +49,7 @@ async function init() {
   $('#intro').innerHTML = `
     ${inv.photo ? `<div class="gift" style="background-image:url('${inv.photo}')"></div>` : ''}
     <h2>${esc(inv.from_name)} sent you a memento</h2>
-    ${inv.label ? `<p style="font:500 18px Fraunces,serif">${esc(inv.label)}</p>` : ''}
+    ${inv.label ? `<p style="font:500 18px var(--serif)">${esc(inv.label)}</p>` : ''}
     <p class="muted small">Claim it to see the photos in the album it belongs to.</p>`;
   const me = await api('/api/me');
   if (me.user) { $('#who').textContent = `Signed in as ${me.user.name} (${me.user.email})`; $('#claimCard').classList.remove('hide'); }
