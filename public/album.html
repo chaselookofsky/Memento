@@ -207,7 +207,7 @@ function actions(m) {
   if (m.status === 'unassigned') a.push(link('invite', 'Create invite'), link('keep', 'Put on my shelf'));
   if (m.status === 'claimed' && m.active) a.push(link('revoke', 'Remove access'));
   if (m.status === 'claimed' && !m.active) a.push(link('restore', 'Restore access'), link('takeback', 'Take it back'));
-  a.push(`<a href="/m/${m.id}">Preview</a>`, link('edit', 'Edit'), link('teach', m.enrolled ? 'Re-teach camera' : 'Teach camera'), link('delmem', 'Delete'));
+  a.push(`<a href="/m/${m.id}?album=${tripId}">Preview</a>`, link('edit', 'Edit'), link('teach', m.enrolled ? 'Re-teach camera' : 'Teach camera'), link('delmem', 'Delete'));
   return a.join('');
 }
 function renderMementos() {

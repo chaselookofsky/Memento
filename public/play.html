@@ -38,11 +38,15 @@
   #dots i.done { background: rgba(255,255,255,.85); }
   .end input, .end textarea { background: rgba(255,255,255,.95); }
   .err { color: #d9cfc2; text-align: center; padding: 40px; }
-  .idle #bar, .idle #dots { opacity: 0; }
+  #exit { position: fixed; top: calc(12px + env(safe-area-inset-top)); left: 10px; z-index: 10; transition: opacity .4s;
+    background: rgba(20,17,14,.55); color: #fff; border-color: rgba(255,255,255,.25); padding: 7px 14px 7px 11px; font-weight: 600; }
+  #bar { top: calc(12px + env(safe-area-inset-top)); }
+  .idle #bar, .idle #dots, .idle #exit { opacity: 0; }
 </style>
 </head>
 <body>
 <div id="dots"></div>
+<button id="exit" aria-label="Exit slideshow">✕ Exit</button>
 <div id="bar"><button id="pp">Pause</button><button id="tv">TV</button><button id="fs">Full screen</button></div>
 <div id="stage"></div>
 
@@ -178,6 +182,15 @@ $('#stage').addEventListener('click', e => {
 });
 function togglePause() { paused = !paused; $('#pp').textContent = paused ? 'Play' : 'Pause'; if (!paused) show(i); else clearTimeout(timer); }
 $('#pp').onclick = e => { e.stopPropagation(); togglePause(); };
+// Exit: back to the album it was opened from, otherwise to your shelf.
+function exitShow() {
+  clearTimeout(timer);
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  const fromAlbum = new URLSearchParams(location.search).get('album');
+  location.href = !isMemento ? `/album/${parts[2]}` : /^[a-z0-9]{6,20}$/.test(fromAlbum || '') ? `/album/${fromAlbum}` : '/shelf';
+}
+$('#exit').onclick = e => { e.stopPropagation(); exitShow(); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !document.fullscreenElement) exitShow(); });
 $('#fs').onclick = e => { e.stopPropagation(); (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.())?.catch?.(() => {}); };
 $('#tv').onclick = e => {
   e.stopPropagation();
