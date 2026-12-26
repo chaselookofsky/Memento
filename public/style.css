@@ -91,3 +91,19 @@ video.cam { display: block; width: 100%; height: min(52dvh, 133vw); border-radiu
 .shutter-label { pointer-events: auto; margin-top: 4px; font: 500 11.5px var(--sans); color: var(--green); letter-spacing: .14em; text-transform: uppercase; }
 body.has-scanbar .wrap { padding-bottom: calc(130px + env(safe-area-inset-bottom)); }
 body.hide-scanbar .scanbar { display: none; }
+
+/* Admin */
+.admin-chip { font: 600 10px var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--gold-ink); background: var(--gold-soft); border-radius: 999px; padding: 3px 8px; margin-left: 8px; vertical-align: middle; }
+.seg { display: inline-flex; background: var(--paper); border: 1px solid var(--line); border-radius: 999px; padding: 3px; }
+.seg button { border: 0; background: none; padding: 8px 16px; border-radius: 999px; font: 500 14px var(--sans); color: var(--muted); }
+.seg button.on { background: var(--green); color: var(--paper); }
+.switch { display: flex; align-items: center; gap: 8px; font-size: 14px; margin: 6px 0; cursor: pointer; }
+.switch input { width: 18px; height: 18px; accent-color: var(--green); margin: 0; }
+@media (max-width: 560px) {
+  .navbar.admin .brand .word { display: none; }
+  .navbar.admin .admin-chip { margin-left: 6px; }
+  .navbar.admin .tabs { overflow-x: auto; scrollbar-width: none; min-width: 0; }
+  .navbar.admin .tabs::-webkit-scrollbar { display: none; }
+  .navbar.admin .tabs a { padding-left: 9px; padding-right: 9px; font-size: 13.5px; }
+}
+@media (max-width: 420px) { .navbar.admin .admin-chip { display: none; } }

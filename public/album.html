@@ -33,6 +33,7 @@
     <div class="row" style="margin-top:10px">
       <a class="btn primary" id="playGuest">Preview</a>
       <a class="btn" id="playAll">Full album</a>
+      <a class="btn" id="dlAlbum" download>Download album</a>
       <button id="refresh">Rebuild recap</button>
       <button id="del" style="margin-left:auto">Delete album</button>
     </div>
@@ -60,6 +61,12 @@
     <p class="muted small">A memento is a souvenir the camera has learned. Keep it on your shelf, or give it to someone: once they claim it, they can see this album's photos until you remove their access.</p>
     <div id="mems"></div>
     <p><button class="primary" id="addMem">Add a memento</button></p>
+  </div>
+
+  <div class="card">
+    <h2>Help from support</h2>
+    <p class="muted small" id="supText"></p>
+    <button id="supBtn"></button>
   </div>
 
   <div class="card">
@@ -96,7 +103,7 @@
 </div></div>
 
 <script type="module">
-import { $, api, esc, toast, dateRange, recapStats, mountChrome, signInUrl } from '/common.js';
+import { $, api, esc, toast, dateRange, recapStats, mountChrome, signInUrl, savePhoto } from '/common.js';
 import { teachObject, shareLink } from '/teach.js';
 const tripId = location.pathname.split('/').pop();
 let trip, editing = null;
@@ -107,6 +114,9 @@ async function load() {
   $('#title').value = trip.title;
   $('#playGuest').href = `/play/${tripId}`;
   $('#playAll').href = `/play/${tripId}?all=1`;
+  $('#dlAlbum').href = `/api/trips/${tripId}/download`;
+  $('#dlAlbum').classList.toggle('hide', !trip.photos.length);
+  renderSupport();
   const r = trip.recap;
   $('#dates').textContent = dateRange(r.start, r.end);
   $('#stats').innerHTML = recapStats(r);
@@ -116,6 +126,7 @@ async function load() {
       <div class="tools">
         <button data-act="safe" data-id="${p.id}" data-v="${p.guest_safe ? 0 : 1}">${p.guest_safe ? 'Hide' : 'Show'}</button>
         <button data-act="cover" data-id="${p.id}" title="Use as cover">★</button>
+        <button data-act="save" data-id="${p.id}" title="Save photo">⤓</button>
         <button data-act="del" data-id="${p.id}" title="Delete">✕</button>
       </div>
     </div>`).join('');
@@ -221,11 +232,39 @@ function renderMementos() {
         <div class="status ${cls}">${esc(text)}</div>
         ${m.message ? `<div class="small" style="margin-bottom:6px">“${esc(m.message)}”${m.from_name ? ` — ${esc(m.from_name)}` : ''}</div>` : ''}
         <div class="acts">${actions(m)}</div>
+        ${m.status === 'mine' ? '' : `<label class="switch"><input type="checkbox" data-dl="${m.id}" ${m.allow_download ? 'checked' : ''}>Let them save photos</label>`}
         ${m.replies.map(r => `<div class="reply"><b>${esc(r.name || 'Someone')}</b>: ${esc(r.text)}</div>`).join('')}
       </div>
     </div>`;
   }).join('') : '<p class="muted small">No mementos yet.</p>';
 }
+
+// The owner decides whether whoever has a gifted memento may save the album's photos.
+document.addEventListener('change', async e => {
+  const box = e.target.closest('[data-dl]'); if (!box) return;
+  try {
+    await api(`/api/mementos/${box.dataset.dl}/download`, { method: 'PUT', body: { allow: box.checked } });
+    toast(box.checked ? 'They can now save the photos they see' : 'Saving turned off. Copies they already saved stay with them.');
+  } catch (err) { box.checked = !box.checked; toast(err.message); }
+});
+// Support sees photos only when the owner opens this album to them, for 7 days.
+function renderSupport() {
+  const until = trip.support_until;
+  $('#supText').textContent = until
+    ? `Support can see this album's photos until ${new Date(until).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}. Every look is logged.`
+    : "Memento support can't see your photos. If you need help with this album, you can let them see it for 7 days. You can stop it anytime.";
+  $('#supBtn').textContent = until ? 'Stop support access' : 'Let support see this album';
+}
+$('#supBtn').onclick = async () => {
+  try {
+    if (trip.support_until) { await api(`/api/trips/${tripId}/support`, { method: 'DELETE' }); trip.support_until = null; toast('Support access ended'); }
+    else {
+      if (!confirm("Let Memento support see this album's photos, including hidden ones, for 7 days?")) return;
+      trip.support_until = (await api(`/api/trips/${tripId}/support`, { method: 'POST' })).support_until; toast('Support can see this album for 7 days');
+    }
+    renderSupport();
+  } catch (err) { toast(err.message); }
+};
 
 const save = async () => { await api(`/api/trips/${tripId}`, { method: 'PATCH', body: { title: $('#title').value } }); };
 $('#title').onchange = save;
@@ -278,6 +317,7 @@ document.addEventListener('click', async e => {
   const m = trip.mementos.find(x => x.id === id);
   try {
     if (act === 'safe') { await api(`/api/photos/${id}`, { method: 'PATCH', body: { guest_safe: b.dataset.v === '1' } }); load(); }
+    if (act === 'save') { await savePhoto(`/api/photos/${id}/download`); }
     if (act === 'cover') { await api(`/api/trips/${tripId}`, { method: 'PATCH', body: { cover_photo: id } }); toast('Cover photo set'); }
     if (act === 'del' && confirm('Delete this photo?')) { await api(`/api/photos/${id}`, { method: 'DELETE' }); load(); }
     if (act === 'share') await sendInvite(m.invite_path, m.label);

@@ -8,6 +8,8 @@ const sharp = require('sharp');
 const exifr = require('exifr');
 const Database = require('better-sqlite3');
 const crypto = require('crypto');
+const archiver = require('archiver');
+const piexif = require('piexifjs');
 const fs = require('fs');
 const path = require('path');
 
@@ -22,6 +24,7 @@ const SUMMARY_MODEL = process.env.SUMMARY_MODEL || 'claude-haiku-5-5';
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 const PHOTO_DIR = path.join(DATA_DIR, 'photos');
 fs.mkdirSync(PHOTO_DIR, { recursive: true });
+const fileSize = f => { try { return fs.statSync(path.join(PHOTO_DIR, f)).size; } catch { return 0; } };
 if (SESSION_SECRET === 'dev-secret-change-me') console.warn('WARNING: set SESSION_SECRET before deploying.');
 
 // ---------- Database ----------
@@ -78,6 +81,23 @@ addCol('keys', 'share_until', 'INTEGER');
 // The owner's chosen slideshow order. Photos without one (new uploads, or after "Sort by date") follow by date.
 addCol('photos', 'sort_order', 'INTEGER');
 addCol('trips', 'custom_order', 'INTEGER DEFAULT 0');
+// Admin and support.
+addCol('users', 'is_admin', 'INTEGER DEFAULT 0');
+addCol('users', 'suspended', 'INTEGER DEFAULT 0');
+addCol('users', 'last_seen', 'INTEGER');
+addCol('users', 'plan', 'TEXT');                 // null = free; 'creator' | 'plus' | 'pro'
+addCol('users', 'plan_paid', 'INTEGER DEFAULT 0'); // 1 only when billing charges for it; admin-given plans are complimentary
+addCol('users', 'reset_hash', 'TEXT');
+addCol('users', 'reset_expires', 'INTEGER');
+addCol('keys', 'allow_download', 'INTEGER DEFAULT 0'); // the owner lets the recipient save the album's photos
+addCol('photos', 'bytes', 'INTEGER');
+addCol('photos', 'thumb_bytes', 'INTEGER');
+db.exec(`
+CREATE TABLE IF NOT EXISTS events (t INTEGER NOT NULL, user_id TEXT, type TEXT NOT NULL, n INTEGER DEFAULT 1);
+CREATE INDEX IF NOT EXISTS events_t ON events(t);
+CREATE TABLE IF NOT EXISTS admin_log (id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, admin_id TEXT, action TEXT NOT NULL, target_id TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS support_grants (trip_id TEXT PRIMARY KEY, expires INTEGER NOT NULL, granted_at INTEGER NOT NULL);
+`);
 const NEARBY_KM = 0.3;            // how close a guest's phone must be to the holder's home
 const TRAVEL_KM = 0.15;           // how close a friend must be to the holder's phone while sharing nearby
 const GUEST_PASS_MS = 6 * 3600e3; // how long a guest can watch after a successful scan at someone's home
@@ -98,6 +118,10 @@ const id = (n = 10) => {
 };
 const getSetting = k => { const r = db.prepare('SELECT v FROM settings WHERE k=?').get(k); return r ? JSON.parse(r.v) : null; };
 const setSetting = (k, v) => db.prepare('INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(k, JSON.stringify(v));
+// Photos uploaded before sizes were recorded.
+for (const p of db.prepare('SELECT id FROM photos WHERE bytes IS NULL').all())
+  db.prepare('UPDATE photos SET bytes=?, thumb_bytes=? WHERE id=?').run(fileSize(p.id + '.jpg'), fileSize(p.id + '_t.jpg'), p.id);
+const logEvent = (uid, type, n = 1) => db.prepare('INSERT INTO events(t,user_id,type,n) VALUES(?,?,?,?)').run(Date.now(), uid || null, type, n);
 
 // ---------- Accounts and sessions ----------
 const sign = v => crypto.createHmac('sha256', SESSION_SECRET).update(v).digest('hex');
@@ -118,13 +142,19 @@ function currentUser(req) {
   if (c.ms) {
     const [uid, exp, sig] = decodeURIComponent(c.ms).split('.');
     if (uid && exp && Number(exp) > Date.now() && safeEq(sig, sign(`session:${uid}:${exp}`))) {
-      req._user = db.prepare('SELECT id, email, name, home, created_at FROM users WHERE id=?').get(uid) || null;
+      const u = db.prepare('SELECT id, email, name, home, created_at, is_admin, suspended, last_seen FROM users WHERE id=?').get(uid);
+      // A suspended account is signed out everywhere.
+      req._user = u && !u.suspended ? u : null;
+      if (req._user && !(u.last_seen > Date.now() - 600e3)) db.prepare('UPDATE users SET last_seen=? WHERE id=?').run(Date.now(), u.id);
     }
   }
   return req._user;
 }
 const requireUser = (req, res, next) => currentUser(req) ? next() : res.status(401).json({ error: 'Sign in first.' });
-const isAdmin = u => !!u && (ADMIN_EMAIL ? u.email === ADMIN_EMAIL : db.prepare('SELECT id FROM users ORDER BY created_at LIMIT 1').get()?.id === u.id);
+// The ADMIN_EMAIL account is always an admin (or, without one, the first account); it can make others admins.
+const isOwnerAdmin = u => !!u && (ADMIN_EMAIL ? u.email === ADMIN_EMAIL : db.prepare('SELECT id FROM users ORDER BY created_at LIMIT 1').get()?.id === u.id);
+const isAdmin = u => !!u && (!!u.is_admin || isOwnerAdmin(u));
+const requireAdmin = (req, res, next) => isAdmin(currentUser(req)) ? next() : res.status(404).json({ error: 'Not found' });
 function startSession(req, res, uid) {
   const exp = String(Date.now() + 30 * 864e5);
   const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
@@ -170,6 +200,7 @@ app.post('/api/signup', (req, res) => {
   const uid = id(12);
   db.prepare('INSERT INTO users(id,email,name,pass,created_at) VALUES(?,?,?,?,?)').run(uid, email, name, hashPassword(pw), Date.now());
   if (first) adoptLegacyData(uid);
+  logEvent(uid, 'signup');
   startSession(req, res, uid);
   res.json({ ok: true });
 });
@@ -184,8 +215,9 @@ function adoptLegacyData(uid) {
 }
 app.post('/api/login', (req, res) => {
   if (limited('login', req.ip, 10, 15 * 60e3)) return res.status(429).json({ error: 'Too many attempts. Try again in 15 minutes.' });
-  const u = db.prepare('SELECT id, pass FROM users WHERE email=?').get(cleanEmail(req.body.email));
+  const u = db.prepare('SELECT id, pass, suspended FROM users WHERE email=?').get(cleanEmail(req.body.email));
   if (!u || !checkPassword(String(req.body.password || ''), u.pass)) return res.status(401).json({ error: 'Wrong email or password.' });
+  if (u.suspended) return res.status(403).json({ error: `This account is paused. Contact ${CONTACT_EMAIL} for help.` });
   startSession(req, res, u.id);
   res.json({ ok: true });
 });
@@ -213,6 +245,17 @@ function tripAccess(user, tripId) {
   if (db.prepare('SELECT 1 FROM keys WHERE trip_id=? AND holder_id=? AND active=1').get(tripId, user.id)) return 'holder';
   if (db.prepare(`SELECT 1 FROM guest_passes g JOIN keys k ON k.id=g.key_id
       WHERE g.user_id=? AND k.trip_id=? AND g.expires>? AND ${SHAREABLE}`).get(user.id, tripId, Date.now(), Date.now())) return 'holder';
+  return null;
+}
+// Support staff see a customer's photos only while the customer has opened that album to support.
+const supportUntil = tripId => db.prepare('SELECT expires FROM support_grants WHERE trip_id=? AND expires>?').get(tripId, Date.now())?.expires || null;
+const supportCanSee = (u, tripId) => isAdmin(u) && !!supportUntil(tripId);
+// Who may save an album's photos: the owner (everything, with locations), or a recipient the owner allowed
+// (the photos they can see, with dates but not locations). Guests and support never can.
+function downloadAccess(u, tripId) {
+  if (!u) return null;
+  if (db.prepare('SELECT 1 FROM trips WHERE id=? AND owner_id=?').get(tripId, u.id)) return { all: true, gps: true };
+  if (db.prepare('SELECT 1 FROM keys WHERE trip_id=? AND holder_id=? AND active=1 AND allow_download=1').get(tripId, u.id)) return { all: false, gps: false };
   return null;
 }
 const hasGuestPass = (uid, kid) => !!db.prepare(`SELECT 1 FROM guest_passes g JOIN keys k ON k.id=g.key_id WHERE g.user_id=? AND g.key_id=? AND g.expires>? AND ${SHAREABLE}`).get(uid, kid, Date.now(), Date.now());
@@ -248,10 +291,11 @@ app.get('/api/trips/:id', requireUser, (req, res) => {
   t.photos = tripPhotos(t.id, false);
   t.summary = summaryOf(t);
   t.ai_summaries = !!ANTHROPIC_API_KEY;
+  t.support_until = supportUntil(t.id);
   t.mementos = db.prepare(`SELECT k.id, k.label, k.from_name, k.message, k.photo, k.active, k.invite_token, k.claimed_at, k.created_at,
-      k.holder_id, k.embeddings IS NOT NULL AS enrolled, u.name AS holder_name, u.email AS holder_email
+      k.holder_id, k.allow_download, k.embeddings IS NOT NULL AS enrolled, u.name AS holder_name, u.email AS holder_email
     FROM keys k LEFT JOIN users u ON u.id=k.holder_id WHERE k.trip_id=? ORDER BY k.created_at`).all(t.id).map(m => ({
-    id: m.id, label: m.label, from_name: m.from_name, message: m.message, enrolled: !!m.enrolled, active: !!m.active,
+    id: m.id, label: m.label, from_name: m.from_name, message: m.message, enrolled: !!m.enrolled, active: !!m.active, allow_download: !!m.allow_download,
     photo: m.photo ? `/memento/m_${m.id}.jpg?v=${m.photo}` : null,
     status: m.holder_id === currentUser(req).id ? (m.invite_token ? 'mine-invited' : 'mine') : m.holder_id ? 'claimed' : m.invite_token ? 'invited' : 'unassigned',
     holder: m.holder_id && m.holder_id !== currentUser(req).id ? { name: m.holder_name, email: m.holder_email } : null,
@@ -318,17 +362,18 @@ app.post('/api/trips/:id/photos', requireUser, upload.array('photos', 60), async
       const img = sharp(f.path, { failOn: 'none' }).rotate();
       // Re-encoding strips GPS and camera details from the files people download.
       const info = await img.clone().resize(2000, 2000, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toFile(path.join(PHOTO_DIR, pid + '.jpg'));
-      await img.clone().resize(480, 480, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toFile(path.join(PHOTO_DIR, pid + '_t.jpg'));
+      const thumb = await img.clone().resize(480, 480, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toFile(path.join(PHOTO_DIR, pid + '_t.jpg'));
       const when = meta.DateTimeOriginal || meta.CreateDate;
       const lat = Number.isFinite(meta.latitude) ? meta.latitude : null;
       const lng = Number.isFinite(meta.longitude) ? meta.longitude : null;
-      db.prepare('INSERT INTO photos(id,trip_id,taken_at,lat,lng,width,height,guest_safe,created_at) VALUES(?,?,?,?,?,?,?,1,?)')
-        .run(pid, t.id, when instanceof Date && !isNaN(when) ? when.getTime() : null, lat, lng, info.width, info.height, Date.now());
+      db.prepare('INSERT INTO photos(id,trip_id,taken_at,lat,lng,width,height,guest_safe,created_at,bytes,thumb_bytes) VALUES(?,?,?,?,?,?,?,1,?,?,?)')
+        .run(pid, t.id, when instanceof Date && !isNaN(when) ? when.getTime() : null, lat, lng, info.width, info.height, Date.now(), info.size, thumb.size);
       added.push(pid);
     } catch { failed.push(f.originalname); }
     finally { fs.rm(f.path, { force: true }, () => {}); }
   }
   refreshRecap(t.id).catch(e => console.error('recap', e.message));
+  if (added.length) logEvent(currentUser(req).id, 'upload', added.length);
   res.json({ added: added.length, failed });
 });
 const myPhoto = (req, pid) => db.prepare('SELECT p.* FROM photos p JOIN trips t ON t.id=p.trip_id WHERE p.id=? AND t.owner_id=?').get(pid, currentUser(req).id);
@@ -352,7 +397,8 @@ app.get('/media/:file', (req, res) => {
   const m = /^([a-z0-9]{12})(_t)?\.jpg$/.exec(req.params.file);
   if (!m) return res.sendStatus(404);
   const p = db.prepare('SELECT trip_id, guest_safe FROM photos WHERE id=?').get(m[1]);
-  const access = p && tripAccess(currentUser(req), p.trip_id);
+  const u = currentUser(req);
+  const access = p && (tripAccess(u, p.trip_id) || (supportCanSee(u, p.trip_id) ? 'owner' : null));
   if (!access || (access === 'holder' && !p.guest_safe)) return res.sendStatus(404);
   res.setHeader('Cache-Control', 'private, max-age=3600');
   res.sendFile(path.join(PHOTO_DIR, req.params.file));
@@ -679,8 +725,10 @@ app.get('/api/mementos/:id/view', requireUser, (req, res) => {
   if (!owner && !m.active) return res.status(403).json({ error: 'The owner has removed access to these photos.' });
   const t = tripOut(db.prepare('SELECT * FROM trips WHERE id=?').get(m.trip_id));
   const all = owner && req.query.all === '1';
+  logEvent(u.id, 'open');
   res.json({
     title: t.title, subtitle: t.subtitle, recap: t.recap, summary: summaryOf(t),
+    can_download: owner || (!guest && !!m.active && !!m.allow_download),
     photos: tripPhotos(t.id, !all).map(p => ({ id: p.id, w: p.width, h: p.height, taken_at: p.taken_at, url: `/media/${p.id}.jpg`, thumb: `/media/${p.id}_t.jpg` })),
     memento: { id: m.id, label: m.label, from_name: m.from_name, message: guest ? '' : m.message, can_reply: !owner && !guest,
       shared_by: guest ? db.prepare('SELECT name FROM users WHERE id=?').get(m.holder_id)?.name : null }
@@ -691,7 +739,7 @@ app.get('/api/trips/:id/view', requireUser, (req, res) => {
   const t = tripOut(myTrip(req, req.params.id));
   if (!t) return res.status(404).json({ error: 'Not found' });
   const all = req.query.all === '1';
-  res.json({ title: t.title, subtitle: t.subtitle, recap: t.recap, summary: summaryOf(t),
+  res.json({ title: t.title, subtitle: t.subtitle, recap: t.recap, summary: summaryOf(t), can_download: true,
     photos: tripPhotos(t.id, !all).map(p => ({ id: p.id, w: p.width, h: p.height, taken_at: p.taken_at, url: `/media/${p.id}.jpg`, thumb: `/media/${p.id}_t.jpg` })) });
 });
 app.post('/api/mementos/:id/reply', requireUser, (req, res) => {
@@ -727,7 +775,7 @@ app.post('/api/invites/:token/claim', requireUser, (req, res) => {
 app.get('/api/shelf', requireUser, (req, res) => {
   const u = currentUser(req);
   const mementos = db.prepare(`
-    SELECT k.id, k.label, k.from_name, k.photo, k.active, k.created_at, k.visibility, k.share_until, k.embeddings IS NOT NULL AS enrolled,
+    SELECT k.id, k.label, k.from_name, k.photo, k.active, k.allow_download, k.created_at, k.visibility, k.share_until, k.embeddings IS NOT NULL AS enrolled,
            COALESCE(json_array_length(k.embeddings), 0) AS taught, COALESCE(json_array_length(k.learned), 0) AS learned,
            t.id AS trip_id, t.title AS trip, t.recap, t.cover_photo, t.owner_id, o.name AS owner_name
     FROM keys k JOIN trips t ON t.id=k.trip_id JOIN users o ON o.id=t.owner_id
@@ -736,6 +784,7 @@ app.get('/api/shelf', requireUser, (req, res) => {
     const cover = m.active ? (m.cover_photo && db.prepare('SELECT guest_safe FROM photos WHERE id=?').get(m.cover_photo)?.guest_safe ? m.cover_photo : firstPhoto(m.trip_id)) : null;
     return { id: m.id, label: m.label, from_name: m.from_name, active: !!m.active, enrolled: !!m.enrolled, taught: m.taught, learned: m.learned, mine, visibility: m.visibility || 'private',
       sharing_until: m.visibility === 'travel' && m.share_until > Date.now() ? m.share_until : null,
+      download: mine ? `/api/trips/${m.trip_id}/download` : m.active && m.allow_download ? `/api/mementos/${m.id}/download` : null,
       trip_id: mine ? m.trip_id : null, trip: m.trip, from: mine ? null : (m.from_name || m.owner_name), start: recap.start || null,
       photo: m.photo ? `/memento/m_${m.id}.jpg?v=${m.photo}` : null, cover: cover ? `/media/${cover}_t.jpg` : null,
       groups: db.prepare('SELECT gm.group_id FROM group_members gm JOIN groups g ON g.id=gm.group_id WHERE gm.key_id=? AND g.user_id=?').all(m.id, u.id).map(g => g.group_id) };
@@ -854,11 +903,307 @@ app.delete('/api/mementos/:id/share', requireUser, (req, res) => {
   res.json({ ok: true });
 });
 
+
+// ---------- Downloads ----------
+// Stored photos have their details stripped; a download puts the date (and, for the owner, the location) back.
+const pad = n => String(n).padStart(2, '0');
+const exifDate = ms => { const d = new Date(ms); return `${d.getFullYear()}:${pad(d.getMonth() + 1)}:${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+const dayStamp = ms => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+function photoFile(p, gps) {
+  const buf = fs.readFileSync(path.join(PHOTO_DIR, p.id + '.jpg'));
+  const zeroth = { [piexif.ImageIFD.Software]: 'Memento' }, exif = {}, g = {};
+  if (p.taken_at) { const d = exifDate(p.taken_at); zeroth[piexif.ImageIFD.DateTime] = d; exif[piexif.ExifIFD.DateTimeOriginal] = d; exif[piexif.ExifIFD.DateTimeDigitized] = d; }
+  if (gps && p.lat != null && p.lng != null) {
+    g[piexif.GPSIFD.GPSLatitudeRef] = p.lat < 0 ? 'S' : 'N'; g[piexif.GPSIFD.GPSLatitude] = piexif.GPSHelper.degToDmsRational(Math.abs(p.lat));
+    g[piexif.GPSIFD.GPSLongitudeRef] = p.lng < 0 ? 'W' : 'E'; g[piexif.GPSIFD.GPSLongitude] = piexif.GPSHelper.degToDmsRational(Math.abs(p.lng));
+  }
+  try { return Buffer.from(piexif.insert(piexif.dump({ '0th': zeroth, Exif: exif, GPS: g }), buf.toString('binary')), 'binary'); }
+  catch { return buf; }
+}
+const safeName = s => String(s || '').replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Album';
+const attachment = (res, name) => res.setHeader('Content-Disposition', `attachment; filename="${name.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+const photoName = (title, p, i) => `${safeName(title)} ${p.taken_at ? dayStamp(p.taken_at) + ' ' : ''}${String(i + 1).padStart(3, '0')}.jpg`;
+const zipOut = (res, name) => {
+  const zip = archiver('zip', { store: true });   // photos are already compressed
+  res.setHeader('Content-Type', 'application/zip'); attachment(res, name);
+  zip.on('error', e => { console.error('zip', e.message); res.destroy(); });
+  zip.pipe(res); return zip;
+};
+function addAlbum(zip, t, acc, folder = '') {
+  const photos = tripPhotos(t.id, !acc.all);
+  photos.forEach((p, i) => { try { zip.append(photoFile(p, acc.gps), { name: folder + photoName(t.title, p, i), date: new Date(p.taken_at || Date.now()) }); } catch {} });
+  return photos;
+}
+
+app.get('/api/photos/:id/download', requireUser, (req, res) => {
+  const u = currentUser(req), p = db.prepare('SELECT * FROM photos WHERE id=?').get(req.params.id);
+  const acc = p && downloadAccess(u, p.trip_id);
+  if (!acc || (!acc.all && !p.guest_safe)) return res.status(404).json({ error: 'Not found' });
+  if (limited('dl', u.id, 600, 3600e3)) return res.status(429).json({ error: 'Too many downloads; try again later.' });
+  const t = db.prepare('SELECT title FROM trips WHERE id=?').get(p.trip_id);
+  const i = tripPhotos(p.trip_id, !acc.all).findIndex(x => x.id === p.id);
+  res.setHeader('Content-Type', 'image/jpeg'); attachment(res, photoName(t.title, p, Math.max(0, i)));
+  res.send(photoFile(p, acc.gps));
+});
+function sendAlbumZip(req, res, tripId) {
+  const u = currentUser(req), acc = downloadAccess(u, tripId);
+  const t = acc && db.prepare('SELECT * FROM trips WHERE id=?').get(tripId);
+  if (!t) return res.status(404).json({ error: 'Not found' });
+  if (limited('zip', u.id, 30, 3600e3)) return res.status(429).json({ error: 'Too many downloads; try again later.' });
+  logEvent(u.id, 'download');
+  const zip = zipOut(res, `${safeName(t.title)}.zip`);
+  addAlbum(zip, t, acc); zip.finalize();
+}
+app.get('/api/trips/:id/download', requireUser, (req, res) => sendAlbumZip(req, res, req.params.id));
+app.get('/api/mementos/:id/download', requireUser, (req, res) => {
+  const m = mementoRow(req.params.id);
+  if (!m || (m.holder_id !== currentUser(req).id && m.trip_owner !== currentUser(req).id)) return res.status(404).json({ error: 'Not found' });
+  sendAlbumZip(req, res, m.trip_id);
+});
+// Everything you made: one folder per album, the memento pictures, and a file listing titles, summaries and mementos.
+app.get('/api/export', requireUser, (req, res) => {
+  const u = currentUser(req);
+  if (limited('export', u.id, 5, 3600e3)) return res.status(429).json({ error: 'You can export a few times an hour. Try again later.' });
+  logEvent(u.id, 'export');
+  const zip = zipOut(res, `Memento export ${dayStamp(Date.now())}.zip`);
+  const used = new Set(), out = { exported_at: new Date().toISOString(), account: { name: u.name, email: u.email }, albums: [] };
+  for (const t of db.prepare('SELECT * FROM trips WHERE owner_id=? ORDER BY created_at').all(u.id)) {
+    let folder = safeName(t.title), n = 2; while (used.has(folder.toLowerCase())) folder = `${safeName(t.title)} ${n++}`; used.add(folder.toLowerCase());
+    const photos = addAlbum(zip, t, { all: true, gps: true }, folder + '/');
+    const mementos = db.prepare('SELECT k.*, h.name AS holder FROM keys k LEFT JOIN users h ON h.id=k.holder_id WHERE k.trip_id=?').all(t.id);
+    for (const k of mementos) if (k.photo) { try { zip.append(fs.readFileSync(path.join(PHOTO_DIR, `m_${k.id}.jpg`)), { name: `${folder}/Mementos/${safeName(k.label || 'Memento')} ${k.id.slice(0, 4)}.jpg` }); } catch {} }
+    out.albums.push({ folder, title: t.title, subtitle: t.subtitle, created: new Date(t.created_at).toISOString(), summary: (s => s && { headline: s.headline, text: s.text })(summaryOf(t)),
+      photos: photos.map((p, i) => ({ file: photoName(t.title, p, i), taken: p.taken_at ? exifDate(p.taken_at).replace(/^(\d+):(\d+):/, '$1-$2-') : null, lat: p.lat, lng: p.lng, shown_to_recipients: !!p.guest_safe })),
+      mementos: mementos.map(k => ({ label: k.label, from: k.from_name, message: k.message, on_shelf_of: k.holder || null })) });
+  }
+  zip.append(JSON.stringify(out, null, 2), { name: 'memento-export.json' });
+  zip.finalize();
+});
+// The owner decides whether a recipient may save the album's photos.
+app.put('/api/mementos/:id/download', requireUser, (req, res) => {
+  const m = ownedMemento(req, req.params.id);
+  if (!m) return res.status(404).json({ error: 'Not found' });
+  db.prepare('UPDATE keys SET allow_download=? WHERE id=?').run(req.body.allow ? 1 : 0, m.id);
+  res.json({ ok: true });
+});
+
+// ---------- Support access: a customer opens one album to support for 7 days ----------
+const logAdmin = (adminId, action, targetId = null, detail = '') =>
+  db.prepare('INSERT INTO admin_log(t,admin_id,action,target_id,detail) VALUES(?,?,?,?,?)').run(Date.now(), adminId, action, targetId, String(detail).slice(0, 300));
+app.post('/api/trips/:id/support', requireUser, (req, res) => {
+  const t = myTrip(req, req.params.id);
+  if (!t) return res.status(404).json({ error: 'Not found' });
+  const expires = Date.now() + 7 * 864e5;
+  db.prepare('INSERT INTO support_grants(trip_id,expires,granted_at) VALUES(?,?,?) ON CONFLICT(trip_id) DO UPDATE SET expires=excluded.expires, granted_at=excluded.granted_at').run(t.id, expires, Date.now());
+  logAdmin(null, 'Customer let support see an album', currentUser(req).id, `"${t.title}" for 7 days`);
+  res.json({ support_until: expires });
+});
+app.delete('/api/trips/:id/support', requireUser, (req, res) => {
+  const t = myTrip(req, req.params.id);
+  if (!t) return res.status(404).json({ error: 'Not found' });
+  db.prepare('DELETE FROM support_grants WHERE trip_id=?').run(t.id);
+  logAdmin(null, 'Customer ended support access', currentUser(req).id, `"${t.title}"`);
+  res.json({ ok: true });
+});
+
+// ---------- Password reset links (made by support until reset emails exist) ----------
+const tokenHash = t => crypto.createHash('sha256').update(String(t)).digest('hex');
+app.post('/api/reset', (req, res) => {
+  if (limited('reset', req.ip, 10, 3600e3)) return res.status(429).json({ error: 'Too many attempts. Try later.' });
+  const pw = String(req.body.password || '');
+  const u = db.prepare('SELECT id FROM users WHERE reset_hash=? AND reset_expires>?').get(tokenHash(req.body.token || ''), Date.now());
+  if (!u) return res.status(400).json({ error: 'This link has expired or was already used. Ask support for a new one.' });
+  if (pw.length < 10) return res.status(400).json({ error: 'Use a password of at least 10 characters.' });
+  db.prepare('UPDATE users SET pass=?, reset_hash=NULL, reset_expires=NULL WHERE id=?').run(hashPassword(pw), u.id);
+  logAdmin(null, 'Customer reset their password', u.id);
+  startSession(req, res, u.id);
+  res.json({ ok: true });
+});
+
+// ---------- Admin (every route checks admin rights; the mode switch only changes what the page shows) ----------
+const PLAN_DEFAULTS = { creator: { name: 'Creator', price: 1.99 }, plus: { name: 'Plus', price: 5.99 }, pro: { name: 'Pro', price: 15.99 } };
+const RATE_DEFAULTS = { storage_gb_month: 0.015, storage_copies: 2, hosting_month: 7, other_month: 0, store_fee_pct: 15 };
+const adminRates = () => ({ ...RATE_DEFAULTS, ...(getSetting('admin_rates') || {}) });
+const adminPlans = () => { const p = getSetting('admin_plans') || {}; return Object.fromEntries(Object.entries(PLAN_DEFAULTS).map(([k, v]) => [k, { ...v, ...(p[k] || {}) }])); };
+const GB = 1024 ** 3;
+const userBytes = () => db.prepare('SELECT t.owner_id AS uid, SUM(COALESCE(p.bytes,0)+COALESCE(p.thumb_bytes,0)) AS b FROM photos p JOIN trips t ON t.id=p.trip_id GROUP BY t.owner_id').all();
+const admin = (req) => currentUser(req);
+
+app.get('/api/admin/stats', requireUser, requireAdmin, (req, res) => {
+  const now = Date.now(), D = 864e5, one = (q, ...a) => Object.values(db.prepare(q).get(...a))[0] || 0;
+  const users = {
+    total: one('SELECT COUNT(*) FROM users'), new_7: one('SELECT COUNT(*) FROM users WHERE created_at>?', now - 7 * D), new_30: one('SELECT COUNT(*) FROM users WHERE created_at>?', now - 30 * D),
+    active_7: one('SELECT COUNT(*) FROM users WHERE last_seen>?', now - 7 * D), active_30: one('SELECT COUNT(*) FROM users WHERE last_seen>?', now - 30 * D),
+    suspended: one('SELECT COUNT(*) FROM users WHERE suspended=1')
+  };
+  // Day buckets for the last 30 days, oldest first (UTC days).
+  const days = [...Array(30)].map((_, i) => new Date(now - (29 - i) * D).toISOString().slice(0, 10));
+  const byDay = rows => { const m = Object.fromEntries(rows.map(r => [r.d, r.n])); return days.map(d => m[d] || 0); };
+  const signups = byDay(db.prepare("SELECT date(created_at/1000,'unixepoch') d, COUNT(*) n FROM users WHERE created_at>? GROUP BY d").all(now - 31 * D));
+  const opens = byDay(db.prepare("SELECT date(t/1000,'unixepoch') d, SUM(n) n FROM events WHERE type='open' AND t>? GROUP BY d").all(now - 31 * D));
+  const content = {
+    albums: one('SELECT COUNT(*) FROM trips'), photos: one("SELECT COUNT(*) FROM photos WHERE kind!='video'"), videos: one("SELECT COUNT(*) FROM photos WHERE kind='video'"),
+    mementos: one('SELECT COUNT(*) FROM keys'), gifts_claimed: one('SELECT COUNT(*) FROM keys k JOIN trips t ON t.id=k.trip_id WHERE k.holder_id IS NOT NULL AND k.holder_id!=t.owner_id'),
+    invites_open: one('SELECT COUNT(*) FROM keys WHERE invite_token IS NOT NULL'),
+    opens_7: one("SELECT SUM(n) FROM events WHERE type='open' AND t>?", now - 7 * D), uploads_30: one("SELECT SUM(n) FROM events WHERE type='upload' AND t>?", now - 30 * D),
+    downloads_30: one("SELECT COUNT(*) FROM events WHERE type IN ('download','export') AND t>?", now - 30 * D)
+  };
+  const mementoPics = fs.readdirSync(PHOTO_DIR).filter(f => f.startsWith('m_')).reduce((a, f) => a + fileSize(f), 0);
+  const dbBytes = ['memento.db', 'memento.db-wal'].reduce((a, f) => { try { return a + fs.statSync(path.join(DATA_DIR, f)).size; } catch { return a; } }, 0);
+  const storage = {
+    photos: one("SELECT SUM(bytes) FROM photos WHERE kind!='video'"), thumbnails: one('SELECT SUM(thumb_bytes) FROM photos'),
+    videos: one("SELECT SUM(bytes) FROM photos WHERE kind='video'"), memento_pictures: mementoPics, database: dbBytes
+  };
+  storage.total = Object.values(storage).reduce((a, b) => a + b, 0);
+  const per = userBytes(), all = Object.fromEntries(per.map(r => [r.uid, r.b]));
+  const list = db.prepare('SELECT id FROM users').all().map(u => all[u.id] || 0).sort((a, b) => a - b);
+  const median = list.length ? (list.length % 2 ? list[(list.length - 1) / 2] : (list[list.length / 2 - 1] + list[list.length / 2]) / 2) : 0;
+  const top = per.sort((a, b) => b.b - a.b).slice(0, 10).map(r => { const u = db.prepare('SELECT id, name, email FROM users WHERE id=?').get(r.uid); return u && { ...u, bytes: r.b }; }).filter(Boolean);
+  const n = Math.max(1, users.total);
+  const averages = {
+    storage_per_user: list.reduce((a, b) => a + b, 0) / n, storage_median: median,
+    albums_per_user: content.albums / n, photos_per_user: content.photos / n, mementos_per_user: content.mementos / n,
+    photos_per_album: content.photos / Math.max(1, content.albums)
+  };
+  const rates = adminRates(), plans = adminPlans();
+  const tiers = Object.entries(plans).map(([k, p]) => ({ key: k, name: p.name, price: p.price,
+    paid: one('SELECT COUNT(*) FROM users WHERE plan=? AND plan_paid=1', k), comp: one('SELECT COUNT(*) FROM users WHERE plan=? AND plan_paid=0', k) }));
+  const gross = tiers.reduce((a, t) => a + t.paid * t.price, 0), fees = gross * rates.store_fee_pct / 100;
+  const storageCost = storage.total / GB * rates.storage_gb_month * rates.storage_copies;
+  const costs = { storage: storageCost, hosting: rates.hosting_month, other: rates.other_month };
+  costs.total = costs.storage + costs.hosting + costs.other;
+  const revenue = { gross, fees, net: gross - fees, paying: tiers.reduce((a, t) => a + t.paid, 0), billing_connected: false };
+  res.json({ users, signups, opens, days, content, storage, averages, top, tiers, revenue, costs, rates, plans,
+    per_user: { cost: costs.total / n, revenue: revenue.net / n }, margin: revenue.net - costs.total });
+});
+app.put('/api/admin/rates', requireUser, requireAdmin, (req, res) => {
+  const r = {}, b = req.body.rates || {};
+  for (const k of Object.keys(RATE_DEFAULTS)) { const v = Number(b[k]); if (Number.isFinite(v) && v >= 0 && v < 1e6) r[k] = v; }
+  const plans = {};
+  for (const k of Object.keys(PLAN_DEFAULTS)) { const v = Number(req.body.plans?.[k]?.price); if (Number.isFinite(v) && v >= 0 && v < 1000) plans[k] = { price: v }; }
+  setSetting('admin_rates', { ...adminRates(), ...r }); setSetting('admin_plans', { ...(getSetting('admin_plans') || {}), ...plans });
+  logAdmin(admin(req).id, 'Changed cost rates or plan prices', null, JSON.stringify({ ...r, ...Object.fromEntries(Object.entries(plans).map(([k, v]) => [k, v.price])) }));
+  res.json({ ok: true });
+});
+
+const userSummary = u => {
+  const one = (q, ...a) => Object.values(db.prepare(q).get(...a))[0] || 0;
+  return { id: u.id, name: u.name, email: u.email, created_at: u.created_at, last_seen: u.last_seen, plan: u.plan, plan_paid: !!u.plan_paid,
+    suspended: !!u.suspended, admin: isAdmin(u), owner_admin: isOwnerAdmin(u),
+    albums: one('SELECT COUNT(*) FROM trips WHERE owner_id=?', u.id),
+    photos: one('SELECT COUNT(*) FROM photos p JOIN trips t ON t.id=p.trip_id WHERE t.owner_id=?', u.id),
+    bytes: one('SELECT SUM(COALESCE(p.bytes,0)+COALESCE(p.thumb_bytes,0)) FROM photos p JOIN trips t ON t.id=p.trip_id WHERE t.owner_id=?', u.id) };
+};
+app.get('/api/admin/users', requireUser, requireAdmin, (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase().slice(0, 100);
+  const rows = q
+    ? db.prepare("SELECT * FROM users WHERE lower(email) LIKE ? OR lower(name) LIKE ? ORDER BY COALESCE(last_seen, created_at) DESC LIMIT 50").all(`%${q}%`, `%${q}%`)
+    : db.prepare('SELECT * FROM users ORDER BY COALESCE(last_seen, created_at) DESC LIMIT 50').all();
+  res.json({ users: rows.map(userSummary) });
+});
+const targetUser = id => db.prepare('SELECT * FROM users WHERE id=?').get(String(id));
+app.get('/api/admin/users/:id', requireUser, requireAdmin, (req, res) => {
+  const u = targetUser(req.params.id);
+  if (!u) return res.status(404).json({ error: 'Not found' });
+  // Names, counts and sizes only: no photos, captions or messages.
+  const albums = db.prepare(`SELECT t.id, t.title, t.created_at, COUNT(p.id) AS photos, SUM(COALESCE(p.bytes,0)+COALESCE(p.thumb_bytes,0)) AS bytes
+    FROM trips t LEFT JOIN photos p ON p.trip_id=t.id WHERE t.owner_id=? GROUP BY t.id ORDER BY t.created_at DESC`).all(u.id)
+    .map(a => ({ ...a, bytes: a.bytes || 0, mementos: db.prepare('SELECT COUNT(*) n FROM keys WHERE trip_id=?').get(a.id).n, support_until: supportUntil(a.id) }));
+  const given = db.prepare(`SELECT k.id, k.label, k.active, k.invite_token IS NOT NULL AS invited, t.title AS album, h.id AS holder_id, h.name AS holder_name, h.email AS holder_email
+    FROM keys k JOIN trips t ON t.id=k.trip_id LEFT JOIN users h ON h.id=k.holder_id WHERE t.owner_id=? ORDER BY k.created_at DESC`).all(u.id)
+    .map(k => ({ id: k.id, label: k.label, album: k.album, active: !!k.active, invited: !!k.invited,
+      holder: k.holder_id ? (k.holder_id === u.id ? 'own shelf' : `${k.holder_name} (${k.holder_email})`) : k.invited ? 'invite not yet claimed' : 'not on a shelf' }));
+  const held = db.prepare(`SELECT k.id, k.label, k.active, t.title AS album, o.name AS owner_name, o.email AS owner_email
+    FROM keys k JOIN trips t ON t.id=k.trip_id JOIN users o ON o.id=t.owner_id WHERE k.holder_id=? AND t.owner_id!=?`).all(u.id, u.id)
+    .map(k => ({ id: k.id, label: k.label, album: k.album, active: !!k.active, from: `${k.owner_name} (${k.owner_email})` }));
+  const log = db.prepare('SELECT l.t, l.action, l.detail, a.name AS admin FROM admin_log l LEFT JOIN users a ON a.id=l.admin_id WHERE l.target_id=? ORDER BY l.t DESC LIMIT 20').all(u.id);
+  res.json({ user: { ...userSummary(u), home_set: !!u.home }, albums, given, held, log });
+});
+app.post('/api/admin/users/:id/reset', requireUser, requireAdmin, (req, res) => {
+  const u = targetUser(req.params.id);
+  if (!u) return res.status(404).json({ error: 'Not found' });
+  const token = id(24);
+  db.prepare('UPDATE users SET reset_hash=?, reset_expires=? WHERE id=?').run(tokenHash(token), Date.now() + 864e5, u.id);
+  logAdmin(admin(req).id, 'Made a password-reset link', u.id, u.email);
+  res.json({ path: `/reset/${token}`, expires: Date.now() + 864e5 });
+});
+app.post('/api/admin/users/:id/suspend', requireUser, requireAdmin, (req, res) => {
+  const u = targetUser(req.params.id), me = admin(req);
+  if (!u) return res.status(404).json({ error: 'Not found' });
+  if (u.id === me.id || isOwnerAdmin(u)) return res.status(400).json({ error: "You can't pause this account." });
+  db.prepare('UPDATE users SET suspended=? WHERE id=?').run(req.body.suspended ? 1 : 0, u.id);
+  logAdmin(me.id, req.body.suspended ? 'Paused an account' : 'Restored an account', u.id, u.email);
+  res.json({ ok: true });
+});
+app.post('/api/admin/users/:id/admin', requireUser, requireAdmin, (req, res) => {
+  const u = targetUser(req.params.id), me = admin(req);
+  if (!u) return res.status(404).json({ error: 'Not found' });
+  if (isOwnerAdmin(u)) return res.status(400).json({ error: 'The main admin account always stays an admin.' });
+  db.prepare('UPDATE users SET is_admin=? WHERE id=?').run(req.body.admin ? 1 : 0, u.id);
+  logAdmin(me.id, req.body.admin ? 'Made someone an admin' : 'Removed admin rights', u.id, u.email);
+  res.json({ ok: true });
+});
+// A complimentary plan (for testing or as a thank-you). Paid plans will come from billing, not from here.
+app.post('/api/admin/users/:id/plan', requireUser, requireAdmin, (req, res) => {
+  const u = targetUser(req.params.id), plan = req.body.plan ? String(req.body.plan) : null;
+  if (!u) return res.status(404).json({ error: 'Not found' });
+  if (plan && !PLAN_DEFAULTS[plan]) return res.status(400).json({ error: 'Unknown plan.' });
+  if (u.plan_paid) return res.status(400).json({ error: 'This person pays for their plan; change it through billing.' });
+  db.prepare('UPDATE users SET plan=?, plan_paid=0 WHERE id=?').run(plan, u.id);
+  logAdmin(admin(req).id, plan ? `Gave a complimentary ${adminPlans()[plan].name} plan` : 'Removed a complimentary plan', u.id, u.email);
+  res.json({ ok: true });
+});
+// Move a memento to someone else's shelf (for example, a gift claimed by the wrong account).
+app.post('/api/admin/mementos/:id/move', requireUser, requireAdmin, (req, res) => {
+  const m = mementoRow(req.params.id), to = db.prepare('SELECT id, email FROM users WHERE email=?').get(cleanEmail(req.body.email));
+  if (!m) return res.status(404).json({ error: 'Not found' });
+  if (!to) return res.status(400).json({ error: 'No account uses that email.' });
+  const from = m.holder_id && db.prepare('SELECT email FROM users WHERE id=?').get(m.holder_id)?.email;
+  db.prepare('DELETE FROM group_members WHERE key_id=?').run(m.id);
+  db.prepare('DELETE FROM guest_passes WHERE key_id=?').run(m.id);
+  db.prepare("UPDATE keys SET holder_id=?, active=1, invite_token=NULL, claimed_at=?, visibility='private', home=NULL, share_until=NULL WHERE id=?")
+    .run(to.id, to.id === m.trip_owner ? null : Date.now(), m.id);
+  logAdmin(admin(req).id, 'Moved a memento', m.trip_owner, `"${m.label || 'Memento'}" from ${from || 'no shelf'} to ${to.email}`);
+  if (to.id !== m.trip_owner) logAdmin(admin(req).id, 'Moved a memento to this shelf', to.id, `"${m.label || 'Memento'}"`);
+  res.json({ ok: true });
+});
+app.delete('/api/admin/users/:id', requireUser, requireAdmin, (req, res) => {
+  const u = targetUser(req.params.id), me = admin(req);
+  if (!u) return res.status(404).json({ error: 'Not found' });
+  if (u.id === me.id || isOwnerAdmin(u)) return res.status(400).json({ error: "You can't delete this account." });
+  if (cleanEmail(req.body.confirm) !== u.email) return res.status(400).json({ error: "Type the account's email to confirm." });
+  for (const t of db.prepare('SELECT id FROM trips WHERE owner_id=?').all(u.id)) { removeTrip(t.id); db.prepare('DELETE FROM support_grants WHERE trip_id=?').run(t.id); }
+  // Gifts they held go back to the shelf of the person who gave them.
+  for (const k of db.prepare('SELECT k.id, t.owner_id FROM keys k JOIN trips t ON t.id=k.trip_id WHERE k.holder_id=?').all(u.id)) {
+    db.prepare('DELETE FROM group_members WHERE key_id=?').run(k.id);
+    db.prepare("UPDATE keys SET holder_id=?, active=1, invite_token=NULL, claimed_at=NULL, visibility='private', home=NULL, share_until=NULL, allow_download=0 WHERE id=?").run(k.owner_id, k.id);
+  }
+  for (const g of db.prepare('SELECT id FROM groups WHERE user_id=?').all(u.id)) { db.prepare('DELETE FROM group_members WHERE group_id=?').run(g.id); db.prepare('DELETE FROM groups WHERE id=?').run(g.id); }
+  db.prepare('DELETE FROM guest_passes WHERE user_id=?').run(u.id);
+  db.prepare('DELETE FROM events WHERE user_id=?').run(u.id);
+  db.prepare('DELETE FROM users WHERE id=?').run(u.id);
+  logAdmin(me.id, 'Deleted an account', u.id, u.email);
+  res.json({ ok: true });
+});
+app.get('/api/admin/log', requireUser, requireAdmin, (req, res) => {
+  const rows = db.prepare(`SELECT l.t, l.action, l.detail, l.target_id, a.name AS admin, u.email AS target_email FROM admin_log l
+    LEFT JOIN users a ON a.id=l.admin_id LEFT JOIN users u ON u.id=l.target_id ORDER BY l.t DESC LIMIT 300`).all();
+  res.json({ log: rows });
+});
+// A customer's photos, only while they've opened that album to support. Every look is logged.
+app.get('/api/admin/trips/:id/photos', requireUser, requireAdmin, (req, res) => {
+  const t = db.prepare('SELECT * FROM trips WHERE id=?').get(req.params.id), until = t && supportUntil(t.id);
+  if (!t || !until) return res.status(403).json({ error: "The customer hasn't opened this album to support, or their permission has ended." });
+  logAdmin(admin(req).id, 'Viewed an album with the customer\'s permission', t.owner_id, `"${t.title}"`);
+  res.json({ title: t.title, support_until: until, photos: tripPhotos(t.id, false).map(p => ({ id: p.id, thumb: `/media/${p.id}_t.jpg`, url: `/media/${p.id}.jpg`, hidden: !p.guest_safe, taken_at: p.taken_at })) });
+});
+
 // ---------- Development only: wipe all trips, photos, mementos and groups (accounts stay). Remove before launch. ----------
 app.post('/api/wipe', requireUser, (req, res) => {
   if (!isAdmin(currentUser(req))) return res.status(403).json({ error: 'Only the admin account can do this.' });
   if (req.body.confirm !== 'WIPE') return res.status(400).json({ error: 'Type WIPE to confirm.' });
-  db.exec("DELETE FROM guest_passes; DELETE FROM replies; DELETE FROM group_members; DELETE FROM groups; DELETE FROM keys; DELETE FROM photos; DELETE FROM trips; DELETE FROM settings; UPDATE users SET home=NULL;");
+  logAdmin(currentUser(req).id, 'Wiped all albums, photos and mementos');
+  db.exec("DELETE FROM support_grants; DELETE FROM guest_passes; DELETE FROM replies; DELETE FROM group_members; DELETE FROM groups; DELETE FROM keys; DELETE FROM photos; DELETE FROM trips; DELETE FROM settings; UPDATE users SET home=NULL;");
   for (const f of fs.readdirSync(PHOTO_DIR)) fs.rmSync(path.join(PHOTO_DIR, f), { force: true });
   geoCache.clear();
   res.json({ ok: true });
@@ -875,6 +1220,8 @@ app.get('/scan', page('scan.html'));
 app.get('/shelf', page('shelf.html'));
 app.get('/albums', page('albums.html'));
 app.get('/account', page('account.html'));
+app.get('/admin', page('admin.html'));
+app.get('/reset/:token', page('reset.html'));
 app.get('/k/:code', (req, res) => res.redirect('/'));   // old NFC links
 app.get('/healthz', (req, res) => res.send('ok'));
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));

@@ -42,6 +42,14 @@ Uses `render.yaml`: a Starter web service with a 5 GB persistent disk at `/var/d
 
 Data created before accounts existed is given to the first account that signs up.
 
+## Admin and support
+
+- The account whose email matches `ADMIN_EMAIL` is always an admin and can make others admins (Admin → Users).
+- Admins see a Consumer / Admin switch on the Account page. Admin mode shows Dashboard, Users and Activity. The switch only changes the screens; the server checks admin rights on every admin request.
+- Admins never see customers' photos unless the customer taps "Let support see this album" on that album's page. That lasts 7 days, the customer can stop it anytime, and every look is logged in Activity.
+- Revenue on the dashboard counts only paying subscribers, so it shows $0 until billing is connected. Cost estimates use the editable rates on the dashboard.
+- Downloads: owners can save single photos, whole albums (zip) and everything (Account). Recipients can save only when the owner turns on "Let them save photos" for that memento; their copies have dates but not locations.
+
 ## Not built yet
 
 Password reset and email verification (needs an email service), photo storage on Cloudflare R2, video clips, Google Photos import, native apps.

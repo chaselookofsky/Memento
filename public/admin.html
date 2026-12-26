@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Admin · Memento</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png?v=2"><link rel="icon" type="image/png" sizes="64x64" href="/assets/favicon-64.png?v=2"><link rel="apple-touch-icon" href="/assets/apple-touch-icon.png?v=2"><link rel="manifest" href="/site.webmanifest?v=2">
+<meta name="theme-color" content="#123D2D">
+<style>
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .tile { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; }
+  .tile .k { font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+  .tile .v { font: 500 30px var(--serif); color: var(--green); margin: 4px 0 2px; }
+  .tile .s { font-size: 13px; color: var(--muted); }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+  .cols .card { margin: 0; }
+  dl.kv { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; margin: 0; font-size: 15px; }
+  dl.kv dt { color: var(--muted); } dl.kv dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  dl.kv .sum { font-weight: 600; color: var(--ink); border-top: 1px solid var(--line); padding-top: 6px; }
+  .bars { display: flex; align-items: flex-end; gap: 2px; height: 110px; border-bottom: 1px solid var(--line); margin-top: 8px; }
+  .bars i { flex: 1; background: var(--green); border-radius: 4px 4px 0 0; min-height: 0; position: relative; }
+  .bars i.zero { background: none; }
+  .bars i:hover { background: var(--gold-ink); }
+  .axis { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .hbar { display: grid; grid-template-columns: 120px 1fr 72px; gap: 8px; align-items: center; font-size: 14px; margin: 6px 0; }
+  .hbar .track { height: 10px; background: var(--paper); border-radius: 4px; overflow: hidden; }
+  .hbar .fill { height: 100%; background: var(--green); border-radius: 0 4px 4px 0; }
+  .hbar b { font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
+  table.t { width: 100%; border-collapse: collapse; font-size: 14px; }
+  table.t th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); }
+  table.t td { padding: 9px 8px 9px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  table.t td.n, table.t th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .urow { cursor: pointer; } .urow:hover td { background: var(--paper); }
+  .pill { display: inline-block; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; background: var(--gold-soft); color: var(--gold-ink); margin-left: 6px; }
+  .pill.off { background: #F1DDD6; color: #9B3B2A; } .pill.ok { background: #DCE9E0; color: var(--ok); }
+  .rates { display: grid; grid-template-columns: 1fr 110px; gap: 8px 12px; align-items: center; font-size: 14px; }
+  .rates input { margin: 0; padding: 8px 10px; }
+  .actbar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .danger { color: #9B3B2A; border-color: #D8B4A6; }
+  .photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px; margin-top: 10px; }
+  .photos a { aspect-ratio: 1; background: var(--paper) center/cover; border-radius: 10px; position: relative; }
+  .photos a span { position: absolute; left: 6px; bottom: 6px; font-size: 11px; background: rgba(12,43,31,.75); color: var(--paper); padding: 1px 6px; border-radius: 6px; }
+  .note { font-size: 13px; color: var(--muted); background: var(--paper); border: 1px dashed var(--line); border-radius: 12px; padding: 10px 12px; }
+  .view { display: none; } .view.on { display: block; }
+  .view .card { overflow-x: auto; }
+  .back { display: inline-block; margin-bottom: 10px; }
+</style>
+</head>
+<body>
+<div class="wrap" style="max-width:1100px">
+  <header id="nav" class="top"><a class="brand" href="/"><img src="/assets/mark-color.png" alt="">Memento</a></header>
+
+  <!-- Dashboard -->
+  <section class="view" id="v-dashboard">
+    <h1>Dashboard</h1>
+    <div class="tiles" id="tiles"></div>
+    <div class="cols">
+      <div class="card"><h3>New accounts per day</h3><p class="muted small" style="margin:0">Last 30 days</p><div id="chSignups"></div></div>
+      <div class="card"><h3>Memento opens per day</h3><p class="muted small" style="margin:0">Each time someone opens an album from a memento</p><div id="chOpens"></div></div>
+      <div class="card"><h3>Users</h3><dl class="kv" id="kvUsers"></dl></div>
+      <div class="card"><h3>Content</h3><dl class="kv" id="kvContent"></dl></div>
+      <div class="card"><h3>Storage by type</h3><div id="storage"></div></div>
+      <div class="card"><h3>Averages</h3><dl class="kv" id="kvAvg"></dl></div>
+      <div class="card"><h3>Revenue (monthly)</h3><div id="revenue"></div></div>
+      <div class="card"><h3>Costs and margin (monthly)</h3><dl class="kv" id="kvCosts"></dl></div>
+    </div>
+    <div class="cols" style="margin-top:14px">
+      <div class="card"><h3>Most storage</h3><div id="top"></div></div>
+      <div class="card">
+        <h3>Rates and prices</h3>
+        <p class="muted small" style="margin-top:0">Match these to your real bills; the estimates above update.</p>
+        <div class="rates" id="rates"></div>
+        <div class="actbar"><button class="primary" id="saveRates">Save</button></div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px;border-color:#D8B4A6">
+      <h3>Developer tools</h3>
+      <p class="muted small">For testing. Deletes every album, photo, memento and group for all accounts. Accounts stay. Remove before launch.</p>
+      <button id="wipe" class="danger">Wipe all data</button>
+    </div>
+  </section>
+
+  <!-- Users -->
+  <section class="view" id="v-users">
+    <div id="userList">
+      <h1>Users</h1>
+      <input id="q" placeholder="Search by email or name" autocomplete="off">
+      <div class="card" style="margin-top:12px;overflow-x:auto"><table class="t"><thead><tr><th>Person</th><th class="n">Albums</th><th class="n">Photos</th><th class="n">Storage</th><th>Last active</th></tr></thead><tbody id="users"></tbody></table></div>
+    </div>
+    <div id="userDetail" class="hide"></div>
+  </section>
+
+  <!-- Activity -->
+  <section class="view" id="v-activity">
+    <h1>Activity</h1>
+    <p class="muted">Every admin action, plus customers opening an album to support or resetting a password.</p>
+    <div class="card" style="overflow-x:auto"><table class="t"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Account</th></tr></thead><tbody id="log"></tbody></table></div>
+  </section>
+</div>
+
+<script type="module">
+import { $, api, esc, toast, mountChrome, signInUrl, setAdminMode } from '/common.js';
+
+const bytes = b => { b = b || 0; if (b < 1024) return `${b} B`; const u = ['KB', 'MB', 'GB', 'TB']; let i = -1; do { b /= 1024; i++; } while (b >= 1024 && i < 3); return `${b.toFixed(b < 10 ? 1 : 0)} ${u[i]}`; };
+const money = n => (n < 0 ? '−' : '') + '$' + Math.abs(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const num = (n, d = 0) => Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: d });
+const ago = t => { if (!t) return 'never'; const m = (Date.now() - t) / 60e3; if (m < 2) return 'just now'; if (m < 60) return `${Math.round(m)} min ago`; const h = m / 60; if (h < 24) return `${Math.round(h)} h ago`; const d = h / 24; return d < 30 ? `${Math.round(d)} days ago` : new Date(t).toLocaleDateString(); };
+const when = t => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const kv = rows => rows.map(([k, v, cls]) => `<dt class="${cls || ''}">${esc(k)}</dt><dd class="${cls || ''}">${v}</dd>`).join('');
+const PLAN_NAMES = { creator: 'Creator', plus: 'Plus', pro: 'Pro' };
+
+// A single-series column chart: one bar per day, hover for the exact value.
+function columns(values, days) {
+  const max = Math.max(1, ...values);
+  const label = d => new Date(d + 'T12:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return `<div class="bars" role="img" aria-label="${values.reduce((a, b) => a + b, 0)} in the last 30 days">${values.map((v, i) =>
+    `<i class="${v ? '' : 'zero'}" style="height:${v / max * 100}%" title="${label(days[i])}: ${v}"></i>`).join('')}</div>
+    <div class="axis"><span>${label(days[0])}</span><span>max ${max}</span><span>${label(days[days.length - 1])}</span></div>`;
+}
+
+async function dashboard() {
+  const s = await api('/api/admin/stats');
+  $('#tiles').innerHTML = [
+    ['Users', num(s.users.total), `+${s.users.new_7} this week`],
+    ['Active', num(s.users.active_30), `in the last 30 days · ${s.users.active_7} this week`],
+    ['Paying', num(s.revenue.paying), s.revenue.billing_connected ? 'subscribers' : 'billing not connected yet'],
+    ['Margin', money(s.margin), 'per month, estimated'],
+  ].map(([k, v, sub]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${esc(sub)}</div></div>`).join('');
+  $('#chSignups').innerHTML = columns(s.signups, s.days);
+  $('#chOpens').innerHTML = columns(s.opens, s.days);
+  $('#kvUsers').innerHTML = kv([['Total', num(s.users.total)], ['New, last 7 days', num(s.users.new_7)], ['New, last 30 days', num(s.users.new_30)],
+    ['Active, last 7 days', num(s.users.active_7)], ['Active, last 30 days', num(s.users.active_30)], ['Paused', num(s.users.suspended)]]);
+  $('#kvContent').innerHTML = kv([['Albums', num(s.content.albums)], ['Photos', num(s.content.photos)], ['Videos', num(s.content.videos)], ['Mementos', num(s.content.mementos)],
+    ['Gifts claimed', num(s.content.gifts_claimed)], ['Invites waiting', num(s.content.invites_open)], ['Memento opens, last 7 days', num(s.content.opens_7)],
+    ['Photos uploaded, last 30 days', num(s.content.uploads_30)], ['Downloads, last 30 days', num(s.content.downloads_30)]]);
+  const types = [['Photos', s.storage.photos], ['Thumbnails', s.storage.thumbnails], ['Videos', s.storage.videos], ['Memento pictures', s.storage.memento_pictures], ['Database', s.storage.database]];
+  const tmax = Math.max(1, ...types.map(t => t[1]));
+  $('#storage').innerHTML = types.map(([k, v]) => `<div class="hbar"><span>${k}</span><div class="track"><div class="fill" style="width:${v / tmax * 100}%"></div></div><b>${bytes(v)}</b></div>`).join('')
+    + `<dl class="kv" style="margin-top:10px"><dt class="sum">Total</dt><dd class="sum">${bytes(s.storage.total)}</dd></dl>`
+    + (s.storage.videos ? '' : '<p class="muted small" style="margin-bottom:0">Video uploads aren\'t built yet, so videos show 0.</p>');
+  $('#kvAvg').innerHTML = kv([['Storage per user (average)', bytes(s.averages.storage_per_user)], ['Storage per user (median)', bytes(s.averages.storage_median)],
+    ['Albums per user', num(s.averages.albums_per_user, 1)], ['Photos per user', num(s.averages.photos_per_user, 1)], ['Mementos per user', num(s.averages.mementos_per_user, 1)],
+    ['Photos per album', num(s.averages.photos_per_album, 1)]]);
+  $('#revenue').innerHTML = `<table class="t"><thead><tr><th>Plan</th><th class="n">Price</th><th class="n">Paying</th><th class="n">Free (comp)</th></tr></thead><tbody>
+    ${s.tiers.map(t => `<tr><td>${esc(t.name)}</td><td class="n">${money(t.price)}</td><td class="n">${t.paid}</td><td class="n">${t.comp}</td></tr>`).join('')}</tbody></table>
+    <dl class="kv" style="margin-top:10px">${kv([['Gross', money(s.revenue.gross)], [`App store and payment fees (${s.rates.store_fee_pct}%)`, '−' + money(s.revenue.fees)], ['Net revenue', money(s.revenue.net), 'sum']])}</dl>
+    ${s.revenue.billing_connected ? '' : '<p class="note" style="margin-bottom:0">Billing isn\'t connected yet, so revenue shows $0. It fills in once subscriptions are live. Plans you give in Users count as free.</p>'}`;
+  $('#kvCosts').innerHTML = kv([[`Storage (${bytes(s.storage.total)} × ${s.rates.storage_copies} copies)`, money(s.costs.storage)], ['Hosting', money(s.costs.hosting)], ['Other', money(s.costs.other)],
+    ['Total costs', money(s.costs.total), 'sum'], ['Net revenue', money(s.revenue.net)], ['Margin', money(s.margin), 'sum'],
+    ['Cost per user', money(s.per_user.cost)], ['Revenue per user', money(s.per_user.revenue)]]);
+  $('#top').innerHTML = s.top.length ? `<table class="t"><tbody>${s.top.map(u => `<tr class="urow" data-user="${u.id}"><td>${esc(u.name)}<div class="muted small">${esc(u.email)}</div></td><td class="n">${bytes(u.bytes)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted small">No photos yet.</p>';
+  const R = [['storage_gb_month', 'Storage, $ per GB per month'], ['storage_copies', 'Copies kept (with backup)'], ['hosting_month', 'Hosting, $ per month'], ['other_month', 'Other costs, $ per month'], ['store_fee_pct', 'App store / payment fee, %']];
+  $('#rates').innerHTML = R.map(([k, l]) => `<label for="r_${k}" style="margin:0">${l}</label><input id="r_${k}" type="number" step="any" min="0" value="${s.rates[k]}">`).join('')
+    + Object.entries(s.plans).map(([k, p]) => `<label for="p_${k}" style="margin:0">${esc(p.name)} plan, $ per month</label><input id="p_${k}" type="number" step="0.01" min="0" value="${p.price}">`).join('');
+}
+$('#saveRates').onclick = async () => {
+  const rates = {}, plans = {};
+  document.querySelectorAll('#rates input').forEach(i => { const [t, ...k] = i.id.split('_'); if (t === 'r') rates[k.join('_')] = Number(i.value); else plans[k.join('_')] = { price: Number(i.value) }; });
+  try { await api('/api/admin/rates', { method: 'PUT', body: { rates, plans } }); toast('Saved'); dashboard(); } catch (e) { toast(e.message); }
+};
+$('#wipe').onclick = async () => {
+  const typed = prompt('This permanently deletes every album, photo, memento and group for all accounts. It cannot be undone.\n\nType WIPE to confirm.');
+  if (typed === null) return;
+  if (typed.trim().toUpperCase() !== 'WIPE') return toast('Nothing deleted.');
+  try { await api('/api/wipe', { method: 'POST', body: { confirm: 'WIPE' } }); toast('All data wiped'); dashboard(); } catch (e) { toast(e.message); }
+};
+
+// ----- Users -----
+let searchTimer;
+async function listUsers() {
+  const { users } = await api('/api/admin/users?q=' + encodeURIComponent($('#q').value));
+  $('#users').innerHTML = users.length ? users.map(u => `<tr class="urow" data-user="${u.id}">
+    <td>${esc(u.name)}${u.admin ? '<span class="pill">Admin</span>' : ''}${u.suspended ? '<span class="pill off">Paused</span>' : ''}${u.plan ? `<span class="pill ok">${PLAN_NAMES[u.plan]}${u.plan_paid ? '' : ' · free'}</span>` : ''}<div class="muted small">${esc(u.email)}</div></td>
+    <td class="n">${u.albums}</td><td class="n">${u.photos}</td><td class="n">${bytes(u.bytes)}</td><td>${ago(u.last_seen)}</td></tr>`).join('')
+    : '<tr><td colspan="5" class="muted">No one matches.</td></tr>';
+}
+$('#q').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(listUsers, 250); };
+
+async function userDetail(id) {
+  $('#userList').classList.add('hide');
+  const box = $('#userDetail'); box.classList.remove('hide'); box.innerHTML = '<p class="muted">Loading…</p>';
+  const d = await api(`/api/admin/users/${id}`), u = d.user;
+  box.innerHTML = `<a href="#users" class="back">← All users</a>
+    <h1 style="margin-bottom:4px">${esc(u.name)}</h1>
+    <div class="muted">${esc(u.email)}${u.admin ? '<span class="pill">Admin</span>' : ''}${u.suspended ? '<span class="pill off">Paused</span>' : ''}</div>
+    <div class="cols" style="margin-top:14px">
+      <div class="card"><h3>Account</h3><dl class="kv">${kv([['Joined', new Date(u.created_at).toLocaleDateString()], ['Last active', ago(u.last_seen)],
+        ['Plan', u.plan ? `${PLAN_NAMES[u.plan]}${u.plan_paid ? ' (paying)' : ' (free)'}` : 'Free'], ['Albums', u.albums], ['Photos', num(u.photos)], ['Storage', bytes(u.bytes)], ['Home location set', u.home_set ? 'Yes' : 'No']])}</dl></div>
+      <div class="card"><h3>Support actions</h3>
+        <div class="actbar" style="margin-top:0">
+          <button data-do="reset">Make a password-reset link</button>
+          ${u.owner_admin ? '' : `<button data-do="suspend">${u.suspended ? 'Restore account' : 'Pause account'}</button>
+          <button data-do="admin">${u.admin ? 'Remove admin rights' : 'Make admin'}</button>`}
+        </div>
+        <div id="resetOut"></div>
+        <label for="planSel">Free plan</label>
+        <div class="row"><select id="planSel" ${u.plan_paid ? 'disabled' : ''} style="flex:1;margin:0"><option value="">None (free account)</option>${Object.entries(PLAN_NAMES).map(([k, n]) => `<option value="${k}" ${u.plan === k ? 'selected' : ''}>${n}</option>`).join('')}</select><button data-do="plan" ${u.plan_paid ? 'disabled' : ''}>Set</button></div>
+        <p class="muted small">${u.plan_paid ? 'They pay for this plan; change it through billing.' : 'For testing or a thank-you. Free plans don\'t count as revenue.'}</p>
+        ${u.owner_admin ? '' : '<div class="actbar"><button data-do="delete" class="danger">Delete account</button></div>'}
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px"><h3>Albums</h3>
+      <p class="muted small" style="margin-top:0">You can see photos only for an album the customer opens to support (from that album's page, "Let support see this album").</p>
+      ${d.albums.length ? `<table class="t"><thead><tr><th>Album</th><th class="n">Photos</th><th class="n">Size</th><th class="n">Mementos</th><th>Support access</th></tr></thead><tbody>
+        ${d.albums.map(a => `<tr><td>${esc(a.title)}<div class="muted small">${new Date(a.created_at).toLocaleDateString()}</div></td><td class="n">${a.photos}</td><td class="n">${bytes(a.bytes)}</td><td class="n">${a.mementos}</td>
+          <td>${a.support_until ? `<a href="#" data-photos="${a.id}">View photos</a><div class="muted small">until ${when(a.support_until)}</div>` : '<span class="muted small">Not shared</span>'}</td></tr>
+          <tr class="hide" id="ph_${a.id}"><td colspan="5"></td></tr>`).join('')}</tbody></table>` : '<p class="muted small">No albums.</p>'}
+    </div>
+    <div class="cols" style="margin-top:14px">
+      <div class="card"><h3>Mementos they made</h3>
+        ${d.given.length ? `<table class="t"><tbody>${d.given.map(k => `<tr><td>${esc(k.label || 'Untitled')}<div class="muted small">${esc(k.album)} · ${esc(k.holder)}${k.active ? '' : ' · access removed'}</div></td>
+          <td class="n"><a href="#" data-move="${k.id}" data-label="${esc(k.label || 'this memento')}">Move</a></td></tr>`).join('')}</tbody></table>` : '<p class="muted small">None.</p>'}
+      </div>
+      <div class="card"><h3>Gifts on their shelf</h3>
+        ${d.held.length ? `<table class="t"><tbody>${d.held.map(k => `<tr><td>${esc(k.label || 'Untitled')}<div class="muted small">${esc(k.album)} · from ${esc(k.from)}${k.active ? '' : ' · access removed'}</div></td>
+          <td class="n"><a href="#" data-move="${k.id}" data-label="${esc(k.label || 'this memento')}">Move</a></td></tr>`).join('')}</tbody></table>` : '<p class="muted small">None.</p>'}
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px"><h3>History</h3>
+      ${d.log.length ? `<table class="t"><tbody>${d.log.map(l => `<tr><td style="white-space:nowrap">${when(l.t)}</td><td>${esc(l.action)}${l.detail ? `<div class="muted small">${esc(l.detail)}</div>` : ''}</td><td>${esc(l.admin || 'Customer')}</td></tr>`).join('')}</tbody></table>` : '<p class="muted small">Nothing yet.</p>'}
+    </div>`;
+  box.onclick = async e => {
+    const t = e.target.closest('[data-do],[data-move],[data-photos]'); if (!t) return;
+    e.preventDefault();
+    try {
+      const act = t.dataset.do;
+      if (act === 'reset') {
+        const r = await api(`/api/admin/users/${u.id}/reset`, { method: 'POST' }), link = location.origin + r.path;
+        $('#resetOut').innerHTML = `<p class="note">Send this to ${esc(u.email)}. It works once, for 24 hours:<br><b style="word-break:break-all">${esc(link)}</b></p><button id="copyReset">Copy link</button>`;
+        $('#copyReset').onclick = () => navigator.clipboard.writeText(link).then(() => toast('Link copied'), () => toast('Copy it by hand'));
+      }
+      if (act === 'suspend') {
+        if (!u.suspended && !confirm(`Pause ${u.email}? They're signed out and can't sign in until you restore the account. Their gifts keep working for others.`)) return;
+        await api(`/api/admin/users/${u.id}/suspend`, { method: 'POST', body: { suspended: !u.suspended } }); toast(u.suspended ? 'Account restored' : 'Account paused'); userDetail(u.id);
+      }
+      if (act === 'admin') {
+        if (!u.admin && !confirm(`Make ${u.email} an admin? They'll see the dashboard, every account and the support tools.`)) return;
+        await api(`/api/admin/users/${u.id}/admin`, { method: 'POST', body: { admin: !u.admin } }); toast('Updated'); userDetail(u.id);
+      }
+      if (act === 'plan') { await api(`/api/admin/users/${u.id}/plan`, { method: 'POST', body: { plan: $('#planSel').value || null } }); toast('Plan updated'); userDetail(u.id); }
+      if (act === 'delete') {
+        const typed = prompt(`Delete ${u.email}? This permanently deletes their albums and photos. Gifts on their shelf go back to whoever gave them.\n\nType their email to confirm.`);
+        if (typed === null) return;
+        await api(`/api/admin/users/${u.id}`, { method: 'DELETE', body: { confirm: typed } }); toast('Account deleted'); location.hash = 'users';
+      }
+      if (t.dataset.move) {
+        const email = prompt(`Move "${t.dataset.label}" to whose shelf? Enter their account email.`);
+        if (!email) return;
+        await api(`/api/admin/mementos/${t.dataset.move}/move`, { method: 'POST', body: { email } }); toast('Memento moved'); userDetail(u.id);
+      }
+      if (t.dataset.photos) {
+        const row = $('#ph_' + t.dataset.photos);
+        if (!row.classList.contains('hide')) { row.classList.add('hide'); return; }
+        const r = await api(`/api/admin/trips/${t.dataset.photos}/photos`);
+        row.firstElementChild.innerHTML = `<div class="photos">${r.photos.map(p => `<a href="${p.url}" target="_blank" rel="noopener" style="background-image:url('${p.thumb}')">${p.hidden ? '<span>Hidden</span>' : ''}</a>`).join('') || '<p class="muted small">No photos.</p>'}</div>`;
+        row.classList.remove('hide');
+      }
+    } catch (err) { toast(err.message); }
+  };
+}
+
+// ----- Activity -----
+async function activity() {
+  const { log } = await api('/api/admin/log');
+  $('#log').innerHTML = log.length ? log.map(l => `<tr><td style="white-space:nowrap">${when(l.t)}</td><td>${esc(l.admin || 'Customer')}</td>
+    <td>${esc(l.action)}${l.detail ? `<div class="muted small">${esc(l.detail)}</div>` : ''}</td>
+    <td>${l.target_email ? `<a href="#users/${l.target_id}">${esc(l.target_email)}</a>` : ''}</td></tr>`).join('') : '<tr><td colspan="4" class="muted">Nothing yet.</td></tr>';
+}
+
+document.addEventListener('click', e => { const r = e.target.closest('.urow'); if (r) location.hash = 'users/' + r.dataset.user; });
+
+async function route() {
+  const [tab, id] = (location.hash.slice(1) || 'dashboard').split('/');
+  const view = ['dashboard', 'users', 'activity'].includes(tab) ? tab : 'dashboard';
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + view));
+  mountChrome(view);
+  window.scrollTo(0, 0);
+  try {
+    if (view === 'dashboard') await dashboard();
+    if (view === 'users') { if (id) await userDetail(id); else { $('#userDetail').classList.add('hide'); $('#userList').classList.remove('hide'); await listUsers(); } }
+    if (view === 'activity') await activity();
+  } catch (e) { toast(e.message); }
+}
+(async () => {
+  const me = await api('/api/me');
+  if (!me.user) { location.href = signInUrl(); return; }
+  if (!me.admin) { setAdminMode(false); location.href = '/account'; return; }
+  setAdminMode(true);
+  window.addEventListener('hashchange', route);
+  route();
+})();
+</script>
+</body>
+</html>

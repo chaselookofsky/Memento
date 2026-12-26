@@ -48,11 +48,11 @@
 <body>
 <div id="dots"></div>
 <button id="exit" aria-label="Exit slideshow">✕ Exit</button>
-<div id="bar"><button id="pp">Pause</button><button id="tv">TV</button><button id="fs">Full screen</button></div>
+<div id="bar"><button id="save" hidden>Save</button><button id="pp">Pause</button><button id="tv">TV</button><button id="fs">Full screen</button></div>
 <div id="stage"></div>
 
 <script type="module">
-import { $, api, esc, dateRange, recapStats, toast } from '/common.js';
+import { $, api, esc, dateRange, recapStats, toast, savePhoto } from '/common.js';
 const parts = location.pathname.split('/');
 const isMemento = parts[1] === 'm';
 let data, slides = [], i = 0, timer = null, paused = false;
@@ -122,8 +122,17 @@ function show(n) {
   if (next?.type === 'photo') new Image().src = next.p.url;
   if (slides[i].type === 'intro' && data.recap?.route?.length) setTimeout(() => drawMap(el.querySelector('#map')), 50);
   if (slides[i].type === 'end') wireEnd(el);
+  $('#save').hidden = !(data.can_download && slides[i].type === 'photo');
   if (!paused && slides[i].ms) timer = setTimeout(() => show(i + 1), slides[i].ms);
 }
+// Save the photo on screen (shown only when the owner allows it). The slideshow waits meanwhile.
+$('#save').onclick = async e => {
+  e.stopPropagation();
+  const s = slides[i]; if (s?.type !== 'photo') return;
+  clearTimeout(timer);
+  try { await savePhoto(`/api/photos/${s.p.id}/download`); } catch (err) { toast(err.message); }
+  if (!paused && slides[i] === s) timer = setTimeout(() => show(i + 1), 2500);
+};
 
 function drawMap(node) {
   if (!node || !window.L) return;

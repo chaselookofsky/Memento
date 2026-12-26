@@ -24,25 +24,36 @@
     <button id="setHome">Set this place as home</button>
   </div>
 
-  <!-- Development only: remove before launch -->
-  <div class="card hide" id="wipeCard" style="border-color:#D8B4A6">
-    <h3>Wipe all data</h3>
-    <p class="muted small">For testing. Deletes every album, photo, memento and group for all accounts. Accounts stay.</p>
-    <button id="wipe" style="color:#9B3B2A;border-color:#D8B4A6">Wipe everything</button>
+  <div class="card">
+    <h3>Your photos</h3>
+    <p class="muted small">Download every album you've made: photos with their dates and locations, one folder per album, plus your memento pictures and a list of titles, summaries and messages.</p>
+    <a class="btn" href="/api/export" download id="exportBtn">Download everything</a>
+  </div>
+
+  <div class="card hide" id="modeCard">
+    <h3>Mode</h3>
+    <p class="muted small">Admin mode shows the dashboard, customer support tools and the activity log.</p>
+    <div class="seg" role="group" aria-label="Mode"><button id="mConsumer">Consumer</button><button id="mAdmin">Admin</button></div>
   </div>
 </div>
 <script type="module">
-import { $, api, toast, getLocation, mountChrome, signInUrl } from '/common.js';
+import { $, api, toast, getLocation, mountChrome, signInUrl, adminMode, setAdminMode } from '/common.js';
 
 async function init() {
   const me = await api('/api/me');
   if (!me.user) { location.href = signInUrl(); return; }
+  if (!me.admin) setAdminMode(false);
   mountChrome('account');
   $('#name').textContent = me.user.name;
   $('#email').textContent = me.user.email;
   if (me.home) $('#homeText').textContent = `Home set ${new Date(me.home.set_at).toLocaleDateString()}. Scanning matches the mementos on your shelf here. Update it if you move.`;
-  if (me.admin) $('#wipeCard').classList.remove('hide');
+  if (me.admin) {
+    $('#modeCard').classList.remove('hide');
+    $(adminMode() ? '#mAdmin' : '#mConsumer').classList.add('on');
+  }
 }
+$('#mAdmin').onclick = () => { setAdminMode(true); location.href = '/admin'; };
+$('#mConsumer').onclick = () => { setAdminMode(false); location.href = '/shelf'; };
 $('#logout').onclick = async () => { await api('/api/logout', { method: 'POST' }); location.href = '/'; };
 $('#setHome').onclick = async () => {
   $('#setHome').disabled = true;
@@ -52,13 +63,6 @@ $('#setHome').onclick = async () => {
   await api('/api/home', { method: 'PUT', body: loc });
   $('#homeText').textContent = 'Home updated.';
   toast('Home location saved');
-};
-$('#wipe').onclick = async () => {
-  const typed = prompt('This permanently deletes every album, photo, memento and group for all accounts. It cannot be undone.\n\nType WIPE to confirm.');
-  if (typed === null) return;
-  if (typed.trim().toUpperCase() !== 'WIPE') return toast('Nothing deleted.');
-  try { await api('/api/wipe', { method: 'POST', body: { confirm: 'WIPE' } }); toast('All data wiped'); }
-  catch (err) { toast(err.message); }
 };
 init().catch(e => toast(e.message));
 </script>

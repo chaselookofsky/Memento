@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Choose a new password · Memento</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png?v=2"><link rel="apple-touch-icon" href="/assets/apple-touch-icon.png?v=2">
+<meta name="theme-color" content="#123D2D">
+</head>
+<body>
+<div class="wrap" style="max-width:460px">
+  <header class="top"><a class="brand" href="/"><img src="/assets/mark-color.png" alt="">Memento</a></header>
+  <h1>Choose a new password</h1>
+  <div class="card">
+    <label for="pw">New password</label>
+    <input id="pw" type="password" autocomplete="new-password" minlength="10" placeholder="At least 10 characters">
+    <label for="pw2">Type it again</label>
+    <input id="pw2" type="password" autocomplete="new-password">
+    <p><button class="primary" id="go">Save and sign in</button></p>
+  </div>
+</div>
+<script type="module">
+import { $, api, toast } from '/common.js';
+const token = location.pathname.split('/').pop();
+$('#go').onclick = async () => {
+  if ($('#pw').value !== $('#pw2').value) return toast("The two passwords don't match.");
+  $('#go').disabled = true;
+  try { await api('/api/reset', { method: 'POST', body: { token, password: $('#pw').value } }); toast('Password saved'); setTimeout(() => location.href = '/shelf', 800); }
+  catch (e) { toast(e.message); $('#go').disabled = false; }
+};
+</script>
+</body>
+</html>

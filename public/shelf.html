@@ -179,6 +179,7 @@ function openDetail(m) {
       ${m.active ? `<a class="btn primary" href="/m/${m.id}">Play album</a>` : ''}
       ${m.trip_id ? `<a class="btn" href="/album/${m.trip_id}">Open album</a>` : ''}
       ${m.active ? `<button data-photo>${m.photo ? 'Change photo' : 'Add photo'}</button>${m.enrolled ? '' : '<button data-teach>Teach camera</button>'}` : ''}
+      ${m.download ? `<a class="btn" href="${m.download}" download>Download album</a>` : ''}
     </div>
     ${m.active && m.enrolled ? `<h3>Recognition</h3>
     <p class="muted small" style="margin-top:0">${m.taught} view${m.taught === 1 ? '' : 's'} you taught · ${m.learned} learned from scanning. Scanning keeps improving it on its own.</p>
