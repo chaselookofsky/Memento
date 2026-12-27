@@ -112,3 +112,12 @@ body.hide-scanbar .scanbar { display: none; }
 .tools .noplace { background: var(--gold); color: var(--green-deep); }
 .place-pick { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; border-radius: 12px; margin: 6px 0; padding: 10px 12px; }
 .place-pick b { font-weight: 500; }
+
+/* Photo tiles: delete sits alone in the top-right corner, big enough to hit */
+.ph .del { position: absolute; top: 5px; right: 5px; z-index: 3; width: 30px; height: 30px; padding: 0; border-radius: 50%;
+  display: grid; place-items: center; font-size: 13px; line-height: 1; background: rgba(255,253,248,.94); color: var(--ink); border: 0; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+.ph .del::before { content: ''; position: absolute; inset: -8px; }
+/* Support access: a quiet line at the very bottom */
+.support-note { text-align: center; font-size: 13px; color: var(--muted); margin: 26px 0 8px; }
+.linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--green); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.support-note .linkish { color: var(--muted); }
