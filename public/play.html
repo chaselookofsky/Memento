@@ -24,7 +24,14 @@
   .panel .sub { color: #d9cfc2; font-size: 17px; margin-bottom: 14px; }
   .panel .stats { justify-content: center; }
   .panel .stat b { color: #fff; } .panel .stat span { color: #bcb1a4; }
-  #map { height: min(26vh, 220px); border-radius: 14px; margin-top: 14px; }
+  #map { height: min(36vh, 320px); border-radius: 14px; margin-top: 14px; }
+  /* A note on a photo: bottom left, clear of the corner map */
+  .cap { position: absolute; left: 16px; right: calc(min(34vw, 170px) + 28px); bottom: calc(40px + env(safe-area-inset-bottom)); z-index: 2;
+    font: italic 400 clamp(16px, 3.6vw, 22px)/1.4 var(--serif); color: #F8F4E9; text-shadow: 0 1px 10px rgba(0,0,0,.8);
+    background: linear-gradient(90deg, rgba(11,26,19,.6), rgba(11,26,19,0)); padding: 10px 14px; border-left: 2px solid #D9A441; border-radius: 4px;
+    white-space: pre-line; animation: capin .9s .5s ease-out both; }
+  .nomini .cap { right: 16px; }
+  @keyframes capin { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
   #fmap { height: min(46vh, 420px); border-radius: 16px; margin: 16px 0 14px; }
   .leaflet-tile-pane { filter: saturate(.55) brightness(.92) contrast(1.05); }
   .leaflet-tooltip.stop { background: rgba(12,43,31,.88); color: #F8F4E9; border: 0; border-radius: 999px; padding: 2px 9px; font: 500 12px var(--sans); box-shadow: none; }
@@ -91,7 +98,7 @@ async function init() {
   const k = data.memento;
   slides.push({ type: 'intro', ms: 12000 });  // lengthened below to fit the map's journey
   if (k?.message) slides.push({ type: 'message', ms: Math.min(14000, 6000 + k.message.length * 60) });
-  for (const p of data.photos) slides.push({ type: 'photo', p, ms: 5500 });
+  for (const p of data.photos) slides.push({ type: 'photo', p, ms: 5500 + (p.note ? Math.min(6000, p.note.length * 45) : 0) });
   path = buildPath(data.recap?.route || [], data.recap?.modes || []);
   if (path.length) slides[0].ms = Math.max(12000, journeyPlan().reduce((a, p) => a + p.ms + (p.zoom ? ZOOM_MS : 0), 0) + 3500);
   if (path.length > 1) slides.push({ type: 'finale', ms: 10000 });
@@ -124,7 +131,7 @@ function render(s) {
   if (s.type === 'photo') {
     const portrait = s.p.h > s.p.w, screenPortrait = innerHeight > innerWidth;
     const when = s.p.taken_at ? new Date(s.p.taken_at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : '';
-    return `<div class="blur" style="background-image:url('${s.p.thumb}')"></div><div class="photo ${portrait === screenPortrait ? 'fill' : ''}" style="background-image:url('${s.p.url}')"></div>${when ? `<div class="when">${esc(when)}</div>` : ''}`;
+    return `<div class="blur" style="background-image:url('${s.p.thumb}')"></div><div class="photo ${portrait === screenPortrait ? 'fill' : ''}" style="background-image:url('${s.p.url}')"></div>${s.p.note ? `<div class="cap">${esc(s.p.note)}</div>` : ''}${when ? `<div class="when">${esc(when)}</div>` : ''}`;
   }
   return `${cover}<div class="panel end">
       <h1 style="font-size:36px">${esc(data.title)}</h1>
@@ -203,14 +210,23 @@ const baseMap = (node, opts = {}) => {
 // Draw the route as if travelling it: the gold line grows and each place appears as the line reaches it.
 // The opening map tells the journey in parts: the trip there with the whole route in view, then a zoom into
 // the destination while the line traces where you went, then back out for the trip home.
-const ZOOM_MS = 1800;
+const ZOOM_MS = 1600;
+// One part per leg of travel, each with its own view: a flight is shown wide, and when it lands the map zooms in
+// on the next leg (say, the train from London to Paris). Then it zooms into the destination while the photos'
+// route is traced, goes leg by leg on the way home, and ends on the whole journey.
 function journeyPlan() {
-  const last = path.length - 1, sp = data.recap?.span;
-  if (!sp || routeAt[sp[0]] == null) return [{ from: 0, to: last, ms: 6000, view: 'all' }];
-  const a = routeAt[sp[0]], b = routeAt[sp[1]], plan = [];
-  if (a > 0) plan.push({ from: 0, to: a, ms: 3800, view: 'all' });
-  plan.push({ from: a, to: b, ms: b > a ? 5200 : 600, view: 'trip', zoom: a > 0 });
-  if (b < last) plan.push({ from: b, to: last, ms: 3800, view: 'all', zoom: true });
+  const last = path.length - 1, sp = data.recap?.span, route = data.recap?.route || [], modes = data.recap?.modes || [];
+  if (!sp || routeAt[sp[0]] == null) return [{ from: 0, to: last, ms: 6000, view: [0, last] }];
+  const plan = [];
+  const leg = (r0, r1) => {
+    const flight = modes[r1] === 'plane' || (modes[r1] !== 'train' && modes[r1] !== 'car' && modes[r1] !== 'bus' && modes[r1] !== 'boat' && km(route[r0], route[r1]) > 150);
+    plan.push({ from: routeAt[r0], to: routeAt[r1], ms: flight ? 3200 : 2600, view: [routeAt[r0], routeAt[r1]] });
+  };
+  for (let r = 0; r < sp[0]; r++) leg(r, r + 1);
+  plan.push({ from: routeAt[sp[0]], to: routeAt[sp[1]], ms: sp[1] > sp[0] ? 5200 : 900, view: [routeAt[sp[0]], routeAt[sp[1]]], trip: true });
+  for (let r = sp[1]; r < route.length - 1; r++) leg(r, r + 1);
+  if (plan.length > 1) plan.push({ from: last, to: last, ms: 600, view: [0, last] });  // finish on the whole journey
+  plan.forEach((p, k) => { p.zoom = k > 0; });
   return plan;
 }
 let drawing = 0;
@@ -220,13 +236,12 @@ function drawMap(node, ms, journey = false) {
   const m = baseMap(node);
   L.polyline(path, { color: '#F8F4E9', weight: 3, opacity: .35 }).addTo(m);
   const line = L.polyline([path[0]], { color: '#D9A441', weight: 4, lineCap: 'round' }).addTo(m);
-  const all = L.latLngBounds(path), sp = data.recap?.span;
-  const tripBounds = sp && routeAt[sp[0]] != null ? L.latLngBounds(path.slice(routeAt[sp[0]], routeAt[sp[1]] + 1)) : all;
+  const viewOf = v => L.latLngBounds(path.slice(v[0], v[1] + 1));
   const fit = (bounds, animate) => animate
-    ? m.flyToBounds(bounds, { padding: [34, 34], maxZoom: 12, duration: ZOOM_MS / 1000 })
-    : m.fitBounds(bounds, { padding: [28, 28], maxZoom: 12, animate: false });
-  const plan = journey ? journeyPlan() : [{ from: 0, to: path.length - 1, ms, view: 'all' }];
-  fit(plan[0].view === 'trip' ? tripBounds : all, false);
+    ? m.flyToBounds(bounds, { padding: [40, 40], maxZoom: 11, duration: ZOOM_MS / 1000 })
+    : m.fitBounds(bounds, { padding: [34, 34], maxZoom: 11, animate: false });
+  const plan = journey ? journeyPlan() : [{ from: 0, to: path.length - 1, ms, view: [0, path.length - 1] }];
+  fit(viewOf(plan[0].view), false);
   const stops = (data.recap.places || []).filter(p => p.lat != null).map(p => ({ ...p, at: nearestIndex([p.lat, p.lng]) }));
   // Labels of stops close together go on alternate sides so they don't cover each other.
   stops.forEach((st, k) => { const near = stops.slice(0, k).filter(o => km([o.lat, o.lng], [st.lat, st.lng]) < 400); st.below = near.length % 2 === 1; });
@@ -248,7 +263,7 @@ function drawMap(node, ms, journey = false) {
     const go = () => {
       if (me !== drawing) return;
       // Arriving at the destination: name its places straight away.
-      if (part.view === 'trip') for (const st of stops) if (!st.kind && st.at <= part.to) st.at = Math.min(st.at, part.from);
+      if (part.trip) for (const st of stops) if (!st.kind && st.at <= part.to) st.at = Math.min(st.at, part.from);
       const total = lens[part.to] - lens[part.from] || 1, t0 = performance.now();
       const step = now => {
         if (me !== drawing) return;
@@ -262,7 +277,7 @@ function drawMap(node, ms, journey = false) {
       };
       requestAnimationFrame(step);
     };
-    if (part.zoom) { fit(part.view === 'trip' ? tripBounds : all, true); setTimeout(go, ZOOM_MS + 100); } else go();
+    if (part.zoom) { fit(viewOf(part.view), true); setTimeout(go, ZOOM_MS + 150); } else go();
   };
   runPart(0);
 }
@@ -272,12 +287,14 @@ try { if (localStorage.getItem('miniFolded') === '1') $('#mini').classList.add('
 $('#mini').addEventListener('click', e => {
   e.stopPropagation();
   const f = $('#mini').classList.toggle('folded');
+  document.body.classList.toggle('nomini', f);
   try { localStorage.setItem('miniFolded', f ? '1' : '0'); } catch {}
   if (!f && mini) setTimeout(() => mini.invalidateSize(), 400);
 });
 function follow(s) {
   const box = $('#mini');
   const located = data.photos.some(p => p.at);
+  document.body.classList.toggle('nomini', s.type !== 'photo' || !located || !path.length || box.classList.contains('folded'));
   if (s.type !== 'photo' || !located || !window.L || !path.length) { box.classList.remove('on'); return; }
   const at = s.p.at || lastAt;
   if (!at) { box.classList.remove('on'); return; }

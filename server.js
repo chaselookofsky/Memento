@@ -91,7 +91,9 @@ addCol('users', 'reset_hash', 'TEXT');
 addCol('users', 'reset_expires', 'INTEGER');
 addCol('keys', 'allow_download', 'INTEGER DEFAULT 0'); // the owner lets the recipient save the album's photos
 addCol('photos', 'bytes', 'INTEGER');
-addCol('photos', 'place', 'TEXT');                   // name of a place the owner picked by hand
+addCol('photos', 'place', 'TEXT');
+addCol('photos', 'note', 'TEXT');                    // the owner's note: who's in it, what you ordered, an inside joke
+addCol('photos', 'note_show', 'INTEGER DEFAULT 1');  // 1 = show the note in the slideshow                   // name of a place the owner picked by hand
 addCol('photos', 'loc_manual', 'INTEGER DEFAULT 0'); // 1 when the location was added by hand, not from the camera
 addCol('trips', 'show_route', 'INTEGER DEFAULT 1');  // show the route map in the slideshow
 addCol('trips', 'start_place', 'TEXT');              // optional city the trip started from: {name, lat, lng}, city-level only
@@ -272,7 +274,7 @@ const mementoRow = mid => db.prepare('SELECT k.*, t.owner_id AS trip_owner FROM 
 
 // ---------- Trips (owner only) ----------
 const tripPhotos = (tripId, guestOnly) => db.prepare(
-  `SELECT id, taken_at, lat, lng, width, height, guest_safe FROM photos WHERE trip_id=? ${guestOnly ? 'AND guest_safe=1' : ''}
+  `SELECT id, taken_at, lat, lng, width, height, guest_safe, place, loc_manual, note, note_show FROM photos WHERE trip_id=? ${guestOnly ? 'AND guest_safe=1' : ''}
    ORDER BY sort_order IS NULL, sort_order, COALESCE(taken_at, created_at), created_at`
 ).all(tripId);
 const tripOut = t => t && { ...t, recap: JSON.parse(t.recap || '{}'), show_route: t.show_route !== 0,
@@ -289,6 +291,7 @@ const nearHome = (home, p) => !!home && hav(home, p) < HOME_KM;
 const viewPhotos = (t, all) => {
   const home = ownerHome(t.id);
   return tripPhotos(t.id, !all).map(p => ({ id: p.id, w: p.width, h: p.height, taken_at: p.taken_at, url: `/media/${p.id}.jpg`, thumb: `/media/${p.id}_t.jpg`,
+    note: p.note && p.note_show ? p.note : null,
     at: t.show_route && p.lat != null && p.lng != null && !nearHome(home, p) ? [Math.round(p.lat * 1e3) / 1e3, Math.round(p.lng * 1e3) / 1e3] : null }));
 };
 const firstPhoto = tripId => db.prepare('SELECT id FROM photos WHERE trip_id=? AND guest_safe=1 ORDER BY taken_at LIMIT 1').get(tripId)?.id || null;
@@ -404,6 +407,12 @@ const myPhoto = (req, pid) => db.prepare('SELECT p.* FROM photos p JOIN trips t 
 app.patch('/api/photos/:id', requireUser, (req, res) => {
   const p = myPhoto(req, req.params.id);
   if (!p) return res.status(404).json({ error: 'Not found' });
+  if ('note' in req.body || 'note_show' in req.body) {
+    const note = 'note' in req.body ? String(req.body.note || '').trim().slice(0, 500) || null : p.note;
+    const show = 'note_show' in req.body ? (req.body.note_show ? 1 : 0) : p.note_show;
+    db.prepare('UPDATE photos SET note=?, note_show=? WHERE id=?').run(note, show, p.id);
+    return res.json({ ok: true });
+  }
   db.prepare('UPDATE photos SET guest_safe=? WHERE id=?').run(req.body.guest_safe ? 1 : 0, p.id);
   refreshRecap(p.trip_id).catch(() => {}); // hidden photos must not shape the map or place names others see
   res.json({ ok: true });
@@ -1029,7 +1038,7 @@ app.get('/api/export', requireUser, (req, res) => {
     const mementos = db.prepare('SELECT k.*, h.name AS holder FROM keys k LEFT JOIN users h ON h.id=k.holder_id WHERE k.trip_id=?').all(t.id);
     for (const k of mementos) if (k.photo) { try { zip.append(fs.readFileSync(path.join(PHOTO_DIR, `m_${k.id}.jpg`)), { name: `${folder}/Mementos/${safeName(k.label || 'Memento')} ${k.id.slice(0, 4)}.jpg` }); } catch {} }
     out.albums.push({ folder, title: t.title, subtitle: t.subtitle, created: new Date(t.created_at).toISOString(), summary: (s => s && { headline: s.headline, text: s.text })(summaryOf(t)),
-      photos: photos.map((p, i) => ({ file: photoName(t.title, p, i), taken: p.taken_at ? exifDate(p.taken_at).replace(/^(\d+):(\d+):/, '$1-$2-') : null, lat: p.lat, lng: p.lng, shown_to_recipients: !!p.guest_safe })),
+      photos: photos.map((p, i) => ({ file: photoName(t.title, p, i), taken: p.taken_at ? exifDate(p.taken_at).replace(/^(\d+):(\d+):/, '$1-$2-') : null, lat: p.lat, lng: p.lng, shown_to_recipients: !!p.guest_safe, note: p.note || null, note_in_slideshow: !!(p.note && p.note_show) })),
       mementos: mementos.map(k => ({ label: k.label, from: k.from_name, message: k.message, on_shelf_of: k.holder || null })) });
   }
   zip.append(JSON.stringify(out, null, 2), { name: 'memento-export.json' });

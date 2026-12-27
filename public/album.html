@@ -146,6 +146,7 @@ async function load() {
         <button data-act="save" data-id="${p.id}" title="Save photo">⤓</button>
         <button data-act="place" data-id="${p.id}" title="${p.lat != null ? esc(p.place || 'Change place') : 'Add a place'}" class="${p.lat != null ? '' : 'noplace'}">⌖</button>
       </div>
+      <button class="note-btn ${p.note ? 'has' : ''}" data-act="note" data-id="${p.id}" title="${p.note ? esc(p.note) : 'Add a note'}" aria-label="${p.note ? 'Edit note' : 'Add a note'}">${p.note ? '✎ Note' : '✎'}</button>
       <button class="del" data-act="del" data-id="${p.id}" title="Delete photo" aria-label="Delete photo">✕</button>
     </div>`).join('');
   $('#orderBar').classList.toggle('hide', trip.photos.length < 2);
@@ -285,6 +286,34 @@ $('#showRoute').onchange = async e => {
   try { await api(`/api/trips/${tripId}/route`, { method: 'PUT', body: { show: e.target.checked } }); trip.show_route = e.target.checked; toast(e.target.checked ? 'The route shows in the slideshow' : 'No route in the slideshow'); }
   catch (err) { e.target.checked = !e.target.checked; toast(err.message); }
 };
+// ----- Notes on photos: who's in it, what you ordered, an inside joke -----
+function noteSheet(pid) {
+  const p = trip.photos.find(x => x.id === pid); if (!p) return;
+  const wrap = document.createElement('div'); wrap.className = 'modal';
+  wrap.innerHTML = `<div class="card">
+    <h2>${p.note ? 'Edit note' : 'Add a note'}</h2>
+    <div style="height:150px;border-radius:12px;background:var(--paper) center/cover;background-image:url('/media/${p.id}_t.jpg');margin-bottom:10px"></div>
+    <textarea id="nText" maxlength="500" style="min-height:120px" placeholder="Who's in it, where you ate and what you ordered, or the joke you'll want to remember"></textarea>
+    <div class="muted small" style="text-align:right" id="nCount"></div>
+    <label class="switch"><input type="checkbox" id="nShow">Show this note in the slideshow</label>
+    <p class="muted small" style="margin-top:2px">Unchecked notes stay private to you, here on the album page.</p>
+    <div class="actions row">${p.note ? '<button id="nDel">Delete note</button>' : ''}<button id="nCancel" style="margin-left:auto">Cancel</button><button class="primary" id="nSave">Save</button></div>
+  </div>`;
+  document.body.appendChild(wrap);
+  const t = wrap.querySelector('#nText'), close = () => wrap.remove();
+  t.value = p.note || ''; wrap.querySelector('#nShow').checked = p.note ? !!p.note_show : true;
+  const count = () => { wrap.querySelector('#nCount').textContent = `${t.value.length}/500`; }; count(); t.oninput = count;
+  setTimeout(() => t.focus(), 50);
+  wrap.addEventListener('click', e => { if (e.target === wrap) close(); });
+  wrap.querySelector('#nCancel').onclick = close;
+  const save = async (note, show) => {
+    try { await api(`/api/photos/${pid}`, { method: 'PATCH', body: { note, note_show: show } }); p.note = note || null; p.note_show = show ? 1 : 0; close(); toast(note ? 'Note saved' : 'Note deleted'); load(); }
+    catch (err) { toast(err.message); }
+  };
+  wrap.querySelector('#nSave').onclick = () => save(t.value.trim(), wrap.querySelector('#nShow').checked);
+  const del = wrap.querySelector('#nDel'); if (del) del.onclick = () => save('', true);
+}
+
 // ----- Start, stops on the way, end -----
 const MODES = [['', 'How?'], ['plane', '✈︎ Flight'], ['train', '🚆 Train'], ['car', '🚗 Car'], ['bus', '🚌 Bus'], ['boat', '⛴ Boat'], ['other', 'Other']];
 const modeSelect = (v, attrs = '') => `<select class="mode" ${attrs}>${MODES.map(([k, l]) => `<option value="${k}" ${(v || '') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
@@ -480,6 +509,7 @@ document.addEventListener('click', async e => {
     if (act === 'safe') { await api(`/api/photos/${id}`, { method: 'PATCH', body: { guest_safe: b.dataset.v === '1' } }); load(); }
     if (act === 'save') { await savePhoto(`/api/photos/${id}/download`); }
     if (act === 'place') { placeSheet([id]); }
+    if (act === 'note') { noteSheet(id); }
     if (act === 'cover') { await api(`/api/trips/${tripId}`, { method: 'PATCH', body: { cover_photo: id } }); toast('Cover photo set'); }
     if (act === 'del' && confirm('Delete this photo?')) { await api(`/api/photos/${id}`, { method: 'DELETE' }); load(); }
     if (act === 'share') await sendInvite(m.invite_path, m.label);

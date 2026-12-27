@@ -130,3 +130,7 @@ select.mode { width: auto; margin: 0; padding: 6px 8px; font-size: 14px; border-
 .itin-mid { margin-left: 56px; padding: 6px 12px; border-left: 2px dashed var(--gold); color: var(--gold-ink); font-size: 12px; letter-spacing: .14em; text-transform: uppercase; }
 .end-row { display: grid; grid-template-columns: 48px 1fr; align-items: center; gap: 8px; }
 .end-btn { text-align: left; border-radius: 12px; padding: 10px 12px; }
+.ph .note-btn { position: absolute; top: 5px; left: 5px; z-index: 3; height: 30px; min-width: 30px; padding: 0 9px; border-radius: 999px; border: 0;
+  font-size: 13px; line-height: 1; background: rgba(255,253,248,.94); color: var(--ink); box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+.ph .note-btn.has { background: var(--green); color: var(--paper); font-size: 12px; }
+.ph .note-btn::before { content: ''; position: absolute; inset: -8px; }
