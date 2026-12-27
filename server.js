@@ -94,6 +94,8 @@ addCol('photos', 'bytes', 'INTEGER');
 addCol('photos', 'place', 'TEXT');                   // name of a place the owner picked by hand
 addCol('photos', 'loc_manual', 'INTEGER DEFAULT 0'); // 1 when the location was added by hand, not from the camera
 addCol('trips', 'show_route', 'INTEGER DEFAULT 1');  // show the route map in the slideshow
+addCol('trips', 'start_place', 'TEXT');              // optional city the trip started from: {name, lat, lng}, city-level only
+addCol('trips', 'end_place', 'TEXT');                // optional city the trip ended in
 addCol('photos', 'thumb_bytes', 'INTEGER');
 db.exec(`
 CREATE TABLE IF NOT EXISTS events (t INTEGER NOT NULL, user_id TEXT, type TEXT NOT NULL, n INTEGER DEFAULT 1);
@@ -271,7 +273,8 @@ const tripPhotos = (tripId, guestOnly) => db.prepare(
   `SELECT id, taken_at, lat, lng, width, height, guest_safe FROM photos WHERE trip_id=? ${guestOnly ? 'AND guest_safe=1' : ''}
    ORDER BY sort_order IS NULL, sort_order, COALESCE(taken_at, created_at), created_at`
 ).all(tripId);
-const tripOut = t => t && { ...t, recap: JSON.parse(t.recap || '{}'), show_route: t.show_route !== 0 };
+const tripOut = t => t && { ...t, recap: JSON.parse(t.recap || '{}'), show_route: t.show_route !== 0,
+  start_place: t.start_place ? JSON.parse(t.start_place) : null, end_place: t.end_place ? JSON.parse(t.end_place) : null };
 // What the slideshow gets: no route when the owner turned it off.
 const viewRecap = t => t.show_route ? t.recap : { ...t.recap, route: [], places: (t.recap.places || []).map(({ name }) => ({ name })) };
 // Each photo's spot for the follow-along map: rounded, and never near the owner's home.
@@ -475,18 +478,28 @@ async function refreshRecap(tripId) {
   // Photos taken around the owner's home never appear on the map or as a place, so recipients can't see where they live.
   const home = ownerHome(tripId);
   const pts = located.filter(p => !nearHome(home, p));
+  // Start and end cities the owner chose. They're city centres, never an address, so they aren't filtered by home.
+  const ends = db.prepare('SELECT start_place, end_place FROM trips WHERE id=?').get(tripId) || {};
+  const start = ends.start_place ? JSON.parse(ends.start_place) : null, end = ends.end_place ? JSON.parse(ends.end_place) : null;
+  // Distance counts the legs from the start city to the first photo and from the last photo to the end city.
+  if (start && located.length) km += hav(start, located[0]);
+  if (end && located.length) km += hav(located[located.length - 1], end);
+  if (start && end && !located.length) km += hav(start, end);
   const stops = [];
   for (const p of pts) {
     const near = stops.find(s => hav(s, p) < 25);
     if (near) near.n++; else stops.push({ lat: p.lat, lng: p.lng, n: 1 });
   }
-  const route = pts.map(p => [Number(p.lat.toFixed(4)), Number(p.lng.toFixed(4))]);
+  let route = pts.map(p => [Number(p.lat.toFixed(4)), Number(p.lng.toFixed(4))]);
+  if (route.length > 400) route = route.filter((_, i) => i % Math.ceil(route.length / 400) === 0);
+  if (start) route.unshift([start.lat, start.lng]);
+  if (end) route.push([end.lat, end.lng]);
   const recap = {
     start: dated.length ? Math.min(...dated) : null,
     end: dated.length ? Math.max(...dated) : null,
     days: dated.length ? Math.round((Math.max(...dated) - Math.min(...dated)) / 864e5) + 1 : null,
     km: Math.round(km), photos: photos.length, located: located.length,
-    route: route.length > 400 ? route.filter((_, i) => i % Math.ceil(route.length / 400) === 0) : route,
+    route,
     places: [], countries: []
   };
   for (const s of stops.slice(0, 10)) {
@@ -494,6 +507,11 @@ async function refreshRecap(tripId) {
     if (p.city && !recap.places.some(x => x.name === p.city)) recap.places.push({ name: p.city, lat: s.lat, lng: s.lng });
     if (p.country && !recap.countries.includes(p.country)) recap.countries.push(p.country);
   }
+  // The chosen start and end cities bookend the list of places (once each).
+  const same = (a, b) => a.name.toLowerCase() === b.name.toLowerCase() || hav(a, b) < 15;
+  if (start) { recap.places = recap.places.filter(x => !same(x, start)); recap.places.unshift({ name: start.name, lat: start.lat, lng: start.lng, kind: 'start' }); }
+  if (end && !(start && same(start, end))) { recap.places = recap.places.filter(x => !same(x, end)); recap.places.push({ name: end.name, lat: end.lat, lng: end.lng, kind: 'end' }); }
+  else if (end) recap.places[0].kind = 'start-end';
   db.prepare('UPDATE trips SET recap=? WHERE id=?').run(JSON.stringify(recap), tripId);
   scheduleSummary(tripId);
   return recap;
@@ -518,7 +536,8 @@ function albumFacts(tripId) {
     album_name: t.title,
     dates: recap.start ? (recap.days > 1 ? `${fmtDay(recap.start)} to ${fmtDay(recap.end)}` : fmtDay(recap.start)) : null,
     days: recap.days || null,
-    places_in_order: (recap.places || []).map(p => p.name),
+    // The start and end cities are where the trip began and finished, not where it went.
+    places_in_order: (recap.places || []).filter(p => !p.kind).map(p => p.name),
     countries: recap.countries || [],
     distance: recap.km ? `${recap.km} km (${Math.round(recap.km * 0.621)} miles)` : null,
     photo_count: photos.length,
@@ -1012,21 +1031,48 @@ app.put('/api/trips/:id/route', requireUser, (req, res) => {
   db.prepare('UPDATE trips SET show_route=? WHERE id=?').run(req.body.show ? 1 : 0, t.id);
   res.json({ ok: true });
 });
+// Optional start and end cities for the route. Only a city name and its centre are kept, never an address.
+const cityOf = v => {
+  if (!v) return null;
+  const lat = Number(v.lat), lng = Number(v.lng), name = String(v.name || '').trim().slice(0, 80);
+  if (!name || !(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) return undefined;
+  return { name, lat: Math.round(lat * 100) / 100, lng: Math.round(lng * 100) / 100 };
+};
+app.put('/api/trips/:id/ends', requireUser, (req, res) => {
+  const t = myTrip(req, req.params.id);
+  if (!t) return res.status(404).json({ error: 'Not found' });
+  const out = {};
+  for (const k of ['start', 'end']) if (k in req.body) {
+    const c = cityOf(req.body[k]);
+    if (c === undefined) return res.status(400).json({ error: 'Pick a city from the list.' });
+    out[k] = c;
+  }
+  if ('start' in out) db.prepare('UPDATE trips SET start_place=? WHERE id=?').run(out.start ? JSON.stringify(out.start) : null, t.id);
+  if ('end' in out) db.prepare('UPDATE trips SET end_place=? WHERE id=?').run(out.end ? JSON.stringify(out.end) : null, t.id);
+  refreshRecap(t.id).catch(e => console.error('recap', e.message));
+  res.json({ ok: true });
+});
 // Search for a place by name (OpenStreetMap). Shares the one-request-a-second limit with place names.
+// With cities=1, only cities, towns and villages come back.
 const searchCache = new Map();
 app.get('/api/places', requireUser, async (req, res) => {
   const q = String(req.query.q || '').trim().slice(0, 120);
   if (q.length < 2) return res.json({ places: [] });
   if (limited('places', currentUser(req).id, 40, 600e3)) return res.status(429).json({ error: 'Too many searches. Wait a minute and try again.' });
-  const key = q.toLowerCase();
+  const cities = req.query.cities === '1';
+  const key = (cities ? 'c:' : '') + q.toLowerCase();
   if (searchCache.has(key)) return res.json({ places: searchCache.get(key) });
   const wait = 1100 - (Date.now() - lastGeo); if (wait > 0) await new Promise(r => setTimeout(r, wait));
   lastGeo = Date.now();
   try {
-    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q=${encodeURIComponent(q)}`,
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6${cities ? '&featureType=settlement&addressdetails=1' : ''}&q=${encodeURIComponent(q)}`,
       { headers: { 'User-Agent': `Memento/0.1 (${CONTACT_EMAIL})`, 'Accept-Language': 'en' }, signal: AbortSignal.timeout(8000) });
     const j = await r.json();
     const places = (Array.isArray(j) ? j : []).map(x => {
+      if (cities) {
+        const a = x.address || {}, city = a.city || a.town || a.village || a.municipality || x.name;
+        return { name: city, detail: [a.state, a.country].filter(Boolean).join(', '), lat: Number(Number(x.lat).toFixed(2)), lng: Number(Number(x.lon).toFixed(2)) };
+      }
       const parts = String(x.display_name || '').split(',').map(s => s.trim());
       return { name: x.name || parts[0], detail: parts.slice(1).filter((v, i, a) => a.indexOf(v) === i).slice(-3).join(', '), lat: Number(Number(x.lat).toFixed(5)), lng: Number(Number(x.lon).toFixed(5)) };
     }).filter(p => Number.isFinite(p.lat) && Number.isFinite(p.lng));

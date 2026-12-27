@@ -67,6 +67,11 @@
   <div class="card">
     <h2>Map</h2>
     <label class="switch" style="font-size:16px"><input type="checkbox" id="showRoute">Show the route in the slideshow</label>
+    <div class="ends">
+      <div class="end-row"><span class="muted small">Start</span><button class="end-btn" data-end="start" id="startBtn"></button></div>
+      <div class="end-row"><span class="muted small">End</span><button class="end-btn" data-end="end" id="endBtn"></button></div>
+    </div>
+    <p class="muted small" style="margin:4px 0 0">Optional. Where the trip began and finished, like the city you flew out of. Only the city is used, never an address.</p>
     <p class="muted small" id="mapText" style="margin-bottom:8px"></p>
     <button id="addPlaces" class="hide"></button>
   </div>
@@ -258,6 +263,10 @@ const dayOf = t => t ? new Date(t).toDateString() : null;
 function renderMap() {
   const missing = trip.photos.filter(p => p.lat == null);
   $('#showRoute').checked = trip.show_route;
+  for (const k of ['start', 'end']) {
+    const c = trip[k + '_place'], b = $('#' + k + 'Btn');
+    b.innerHTML = c ? `${esc(c.name)} <span class="muted">· Change</span>` : `<span class="muted">Add a city</span>`;
+  }
   const n = trip.photos.length - missing.length;
   $('#mapText').textContent = !trip.photos.length ? 'Add photos and the route builds itself from where they were taken.'
     : `${n} of ${trip.photos.length} photos have a place. Photos taken within about 1 km of your home are always left off the map, so it never shows where you live. Hidden photos are left off too.`;
@@ -268,6 +277,42 @@ $('#showRoute').onchange = async e => {
   try { await api(`/api/trips/${tripId}/route`, { method: 'PUT', body: { show: e.target.checked } }); trip.show_route = e.target.checked; toast(e.target.checked ? 'The route shows in the slideshow' : 'No route in the slideshow'); }
   catch (err) { e.target.checked = !e.target.checked; toast(err.message); }
 };
+// Start and end cities: search shows cities and towns only.
+document.querySelectorAll('.end-btn').forEach(b => b.onclick = () => citySheet(b.dataset.end));
+function citySheet(which) {
+  const cur = trip[which + '_place'];
+  const wrap = document.createElement('div'); wrap.className = 'modal';
+  wrap.innerHTML = `<div class="card">
+    <h2>${which === 'start' ? 'Where did the trip start?' : 'Where did the trip end?'}</h2>
+    <p class="muted small">Pick a city. The map ${which === 'start' ? 'starts' : 'ends'} at the city centre, not at any address.</p>
+    <input id="cq" placeholder="City or town" autocomplete="off" enterkeyhint="search" value="">
+    <div id="cres" class="small"></div>
+    <div class="actions row">${cur ? '<button id="cclear">Remove</button>' : ''}<button id="ccancel" style="margin-left:auto">Cancel</button></div>
+  </div>`;
+  document.body.appendChild(wrap);
+  const close = () => wrap.remove();
+  wrap.addEventListener('click', e => { if (e.target === wrap) close(); });
+  wrap.querySelector('#ccancel').onclick = close;
+  const q = wrap.querySelector('#cq'), out = wrap.querySelector('#cres');
+  setTimeout(() => q.focus(), 50);
+  let timer, results = [];
+  const search = async () => {
+    const text = q.value.trim(); if (text.length < 2) { out.innerHTML = ''; return; }
+    out.innerHTML = '<p class="muted">Searching…</p>';
+    try {
+      results = (await api('/api/places?cities=1&q=' + encodeURIComponent(text))).places;
+      out.innerHTML = results.length ? results.map((r, i) => `<button class="place-pick" data-i="${i}"><b>${esc(r.name)}</b><span class="muted">${esc(r.detail)}</span></button>`).join('') : '<p class="muted">No cities found.</p>';
+    } catch (err) { out.innerHTML = `<p class="muted">${esc(err.message)}</p>`; }
+  };
+  q.oninput = () => { clearTimeout(timer); timer = setTimeout(search, 600); };
+  q.onkeydown = e => { if (e.key === 'Enter') { clearTimeout(timer); search(); } };
+  const save = async v => {
+    try { await api(`/api/trips/${tripId}/ends`, { method: 'PUT', body: { [which]: v } }); close(); toast(v ? `${which === 'start' ? 'Starts' : 'Ends'} in ${v.name}. The map updates in a moment.` : 'Removed'); load(); }
+    catch (err) { toast(err.message); }
+  };
+  out.onclick = e => { const b = e.target.closest('.place-pick'); if (b) { const r = results[b.dataset.i]; save({ name: r.name, lat: r.lat, lng: r.lng }); } };
+  const clr = wrap.querySelector('#cclear'); if (clr) clr.onclick = () => save(null);
+}
 $('#addPlaces').onclick = () => placeSheet(trip.photos.filter(p => p.lat == null).map(p => p.id), true);
 
 // Search for a place and put it on one photo (optionally the other photos from that day without one), or on all of them.

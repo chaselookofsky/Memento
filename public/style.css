@@ -121,3 +121,7 @@ body.hide-scanbar .scanbar { display: none; }
 .support-note { text-align: center; font-size: 13px; color: var(--muted); margin: 26px 0 8px; }
 .linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--green); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .support-note .linkish { color: var(--muted); }
+/* Album map: start and end cities */
+.ends { display: grid; gap: 8px; margin: 10px 0 4px; }
+.end-row { display: grid; grid-template-columns: 48px 1fr; align-items: center; gap: 8px; }
+.end-btn { text-align: left; border-radius: 12px; padding: 10px 12px; }
