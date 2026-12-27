@@ -17,7 +17,7 @@
   .photo { position: absolute; inset: 0; background: center/contain no-repeat; }
   .photo.fill { background-size: cover; }
   .slide.on .photo { animation: kb 7s ease-out forwards; }
-  @keyframes kb { from { transform: scale(1.0) translate(0,0); } to { transform: scale(1.07) translate(-1%, -1%); } }
+  @keyframes kb { from { transform: scale(1.0) translate(0,0); } to { transform: scale(1.03) translate(-.5%, -.5%); } }
   .blur { position: absolute; inset: -40px; background: center/cover; filter: blur(30px) brightness(.45); }
   .panel { position: relative; max-width: 640px; width: calc(100% - 40px); text-align: center; }
   .panel h1 { font-size: clamp(32px, 7vw, 56px); color: #fff; }
@@ -107,6 +107,10 @@ async function init() {
   show(0);
 }
 
+// Fill the screen only when the photo's shape is already close to the screen's (within about 15%), so little is cropped.
+// Otherwise show the whole photo over a blurred copy of itself.
+const fills = ar => { if (!ar) return false; const sr = innerWidth / innerHeight, d = ar > sr ? ar / sr : sr / ar; return d <= 1.15; };
+addEventListener('resize', () => document.querySelectorAll('.photo[data-ar]').forEach(el => el.classList.toggle('fill', fills(Number(el.dataset.ar)))));
 function render(s) {
   const r = data.recap || {}, k = data.memento;
   const cover = data.photos[0] ? `<div class="blur" style="background-image:url('${data.photos[0].url}')"></div>` : '';
@@ -129,9 +133,9 @@ function render(s) {
     </div>`;
   if (s.type === 'message') return `${cover}<div class="panel"><div class="msg">“${esc(k.message)}”</div>${k.from_name ? `<div class="from">— ${esc(k.from_name)}</div>` : ''}</div>`;
   if (s.type === 'photo') {
-    const portrait = s.p.h > s.p.w, screenPortrait = innerHeight > innerWidth;
+    const ar = s.p.w && s.p.h ? s.p.w / s.p.h : 0;
     const when = s.p.taken_at ? new Date(s.p.taken_at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : '';
-    return `<div class="blur" style="background-image:url('${s.p.thumb}')"></div><div class="photo ${portrait === screenPortrait ? 'fill' : ''}" style="background-image:url('${s.p.url}')"></div>${s.p.note ? `<div class="cap">${esc(s.p.note)}</div>` : ''}${when ? `<div class="when">${esc(when)}</div>` : ''}`;
+    return `<div class="blur" style="background-image:url('${s.p.thumb}')"></div><div class="photo ${fills(ar) ? 'fill' : ''}" data-ar="${ar}" style="background-image:url('${s.p.url}')"></div>${s.p.note ? `<div class="cap">${esc(s.p.note)}</div>` : ''}${when ? `<div class="when">${esc(when)}</div>` : ''}`;
   }
   return `${cover}<div class="panel end">
       <h1 style="font-size:36px">${esc(data.title)}</h1>
