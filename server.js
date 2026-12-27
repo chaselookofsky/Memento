@@ -90,6 +90,7 @@ addCol('users', 'plan_paid', 'INTEGER DEFAULT 0'); // 1 only when billing charge
 addCol('users', 'reset_hash', 'TEXT');
 addCol('users', 'reset_expires', 'INTEGER');
 addCol('keys', 'allow_download', 'INTEGER DEFAULT 0'); // the owner lets the recipient save the album's photos
+addCol('keys', 'allow_album', 'INTEGER DEFAULT 0');    // the owner lets the recipient keep the album in their Albums
 addCol('photos', 'bytes', 'INTEGER');
 addCol('photos', 'place', 'TEXT');
 addCol('photos', 'note', 'TEXT');                    // the owner's note: who's in it, what you ordered, an inside joke
@@ -297,6 +298,7 @@ const viewPhotos = (t, all) => {
 const firstPhoto = tripId => db.prepare('SELECT id FROM photos WHERE trip_id=? AND guest_safe=1 ORDER BY taken_at LIMIT 1').get(tripId)?.id || null;
 
 app.get('/api/trips', requireUser, (req, res) => {
+  if (req.query.shared === '1') return res.json(sharedAlbums(currentUser(req).id));
   const trips = db.prepare('SELECT * FROM trips WHERE owner_id=? ORDER BY created_at DESC').all(currentUser(req).id).map(tripOut);
   for (const t of trips) {
     t.photo_count = db.prepare('SELECT COUNT(*) n FROM photos WHERE trip_id=?').get(t.id).n;
@@ -305,6 +307,23 @@ app.get('/api/trips', requireUser, (req, res) => {
   }
   res.json(trips);
 });
+// Albums other people gave you a memento for and let you keep in your Albums. Read-only: they open the slideshow,
+// with only the photos the owner shows to recipients. They go away if the owner turns this off or removes access.
+function sharedAlbums(uid) {
+  const rows = db.prepare(`SELECT k.id AS key_id, k.label, k.from_name, k.claimed_at, t.id AS trip_id, t.title, t.subtitle, t.recap, t.cover_photo, o.name AS owner_name
+    FROM keys k JOIN trips t ON t.id=k.trip_id JOIN users o ON o.id=t.owner_id
+    WHERE k.holder_id=? AND k.active=1 AND k.allow_album=1 AND t.owner_id!=? ORDER BY COALESCE(k.claimed_at, k.created_at) DESC`).all(uid, uid);
+  const seen = new Set(), out = [];
+  for (const r of rows) {
+    if (seen.has(r.trip_id)) continue; seen.add(r.trip_id);
+    const shown = tripPhotos(r.trip_id, true);
+    const cover = shown.some(p => p.id === r.cover_photo) ? r.cover_photo : shown[0]?.id || null;
+    const recap = JSON.parse(r.recap || '{}');
+    out.push({ shared: true, href: `/m/${r.key_id}?from=albums`, title: r.title, subtitle: r.subtitle, from: r.from_name || r.owner_name, memento: r.label,
+      cover_photo: cover, photo_count: shown.length, recap: { start: recap.start, end: recap.end } });
+  }
+  return out;
+}
 app.post('/api/trips', requireUser, (req, res) => {
   const title = String(req.body.title || '').trim().slice(0, 120);
   if (!title) return res.status(400).json({ error: 'Give the album a name.' });
@@ -320,9 +339,9 @@ app.get('/api/trips/:id', requireUser, (req, res) => {
   t.ai_summaries = !!ANTHROPIC_API_KEY;
   t.support_until = supportUntil(t.id);
   t.mementos = db.prepare(`SELECT k.id, k.label, k.from_name, k.message, k.photo, k.active, k.invite_token, k.claimed_at, k.created_at,
-      k.holder_id, k.allow_download, k.embeddings IS NOT NULL AS enrolled, u.name AS holder_name, u.email AS holder_email
+      k.holder_id, k.allow_download, k.allow_album, k.embeddings IS NOT NULL AS enrolled, u.name AS holder_name, u.email AS holder_email
     FROM keys k LEFT JOIN users u ON u.id=k.holder_id WHERE k.trip_id=? ORDER BY k.created_at`).all(t.id).map(m => ({
-    id: m.id, label: m.label, from_name: m.from_name, message: m.message, enrolled: !!m.enrolled, active: !!m.active, allow_download: !!m.allow_download,
+    id: m.id, label: m.label, from_name: m.from_name, message: m.message, enrolled: !!m.enrolled, active: !!m.active, allow_download: !!m.allow_download, allow_album: !!m.allow_album,
     photo: m.photo ? `/memento/m_${m.id}.jpg?v=${m.photo}` : null,
     status: m.holder_id === currentUser(req).id ? (m.invite_token ? 'mine-invited' : 'mine') : m.holder_id ? 'claimed' : m.invite_token ? 'invited' : 'unassigned',
     holder: m.holder_id && m.holder_id !== currentUser(req).id ? { name: m.holder_name, email: m.holder_email } : null,
@@ -664,10 +683,10 @@ app.post('/api/trips/:id/mementos', requireUser, (req, res) => {
   const t = myTrip(req, req.params.id);
   if (!t) return res.status(404).json({ error: 'Not found' });
   const me = currentUser(req).id, mid = id(12), gift = !!req.body.gift;
-  db.prepare(`INSERT INTO keys(id,trip_id,type,label,from_name,message,created_at,owner_id,holder_id,active,invite_token)
-              VALUES(?,?,?,?,?,?,?,?,?,1,?)`)
+  db.prepare(`INSERT INTO keys(id,trip_id,type,label,from_name,message,created_at,owner_id,holder_id,active,invite_token,allow_album)
+              VALUES(?,?,?,?,?,?,?,?,?,1,?,?)`)
     .run(mid, t.id, 'object', String(req.body.label || '').slice(0, 80), String(req.body.from_name || '').slice(0, 80),
-      String(req.body.message || '').slice(0, 1000), Date.now(), me, gift ? null : me, gift ? id(24) : null);
+      String(req.body.message || '').slice(0, 1000), Date.now(), me, gift ? null : me, gift ? id(24) : null, gift && req.body.allow_album ? 1 : 0);
   res.json({ id: mid });
 });
 // The trip owner manages every memento of their trips.
@@ -1043,6 +1062,13 @@ app.get('/api/export', requireUser, (req, res) => {
   }
   zip.append(JSON.stringify(out, null, 2), { name: 'memento-export.json' });
   zip.finalize();
+});
+// The owner decides whether a recipient may keep the album in their Albums.
+app.put('/api/mementos/:id/album', requireUser, (req, res) => {
+  const m = ownedMemento(req, req.params.id);
+  if (!m) return res.status(404).json({ error: 'Not found' });
+  db.prepare('UPDATE keys SET allow_album=? WHERE id=?').run(req.body.allow ? 1 : 0, m.id);
+  res.json({ ok: true });
 });
 // The owner decides whether a recipient may save the album's photos.
 app.put('/api/mementos/:id/download', requireUser, (req, res) => {

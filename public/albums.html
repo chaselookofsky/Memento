@@ -29,7 +29,8 @@
 
   <section id="dash" class="hide">
     <h1>Albums</h1>
-    <div class="card">
+    <div class="seg" role="group" aria-label="Which albums" style="margin-bottom:14px"><button id="fMine">My albums</button><button id="fShared">Shared with me</button></div>
+    <div class="card" id="newCard">
       <h2>New album</h2>
       <form id="newAlbum" class="row">
         <input class="grow" id="title" placeholder="e.g. Portugal 2027, or Emma's wedding" required maxlength="120">
@@ -58,6 +59,7 @@ function setMode(m) {
   $('#switch').onclick = e => { e.preventDefault(); setMode(up ? 'signin' : 'signup'); };
 }
 
+let cache = {};
 async function init() {
   const me = await api('/api/me');
   beta = me.beta;
@@ -65,17 +67,44 @@ async function init() {
   if (next && next.startsWith('/') && !next.startsWith('//')) { location.href = next; return; }
   mountChrome('albums');
   $('#dash').classList.remove('hide');
-  const albums = await api('/api/trips');
-  $('#albums').innerHTML = albums.length ? albums.map(t => `
-    <a class="trip" href="/album/${t.id}">
-      <div class="cover" style="${t.cover_photo ? `background-image:url('/media/${t.cover_photo}_t.jpg')` : ''}"></div>
-      <div class="meta">
-        <h3>${esc(t.title)}</h3>
-        <div class="muted small">${esc(dateRange(t.recap.start, t.recap.end) || 'No photos yet')}</div>
-        <div class="muted small">${t.photo_count} photos · ${t.memento_count} memento${t.memento_count === 1 ? '' : 's'}</div>
-      </div>
-    </a>`).join('') : '<p class="muted">No albums yet. Create one for a trip, an event or any occasion, then add photos.</p>';
+  // Someone with no albums of their own but some shared with them starts on Shared with me.
+  let view = params.get('view') === 'shared' ? 'shared' : 'mine';
+  if (view === 'mine') {
+    cache.mine = await api('/api/trips');
+    if (!cache.mine.length) { cache.shared = await api('/api/trips?shared=1'); if (cache.shared.length) view = 'shared'; }
+  }
+  show(view);
 }
+
+// My albums, or albums others gave me a memento for and let me keep here.
+async function show(view) {
+  $('#fMine').classList.toggle('on', view === 'mine'); $('#fShared').classList.toggle('on', view === 'shared');
+  $('#newCard').classList.toggle('hide', view !== 'mine');
+  history.replaceState(null, '', view === 'shared' ? '/albums?view=shared' : '/albums');
+  const albums = cache[view] ||= await api(view === 'shared' ? '/api/trips?shared=1' : '/api/trips');
+  const cover = c => c ? `background-image:url('/media/${c}_t.jpg')` : '';
+  $('#albums').innerHTML = view === 'shared'
+    ? (albums.length ? albums.map(t => `
+      <a class="trip" href="${t.href}">
+        <div class="cover" style="${cover(t.cover_photo)}"></div>
+        <div class="meta">
+          <h3>${esc(t.title)}</h3>
+          <div class="muted small">From ${esc(t.from)}${t.memento ? ` · ${esc(t.memento)}` : ''}</div>
+          <div class="muted small">${esc(dateRange(t.recap.start, t.recap.end) || '')}${t.recap.start ? ' · ' : ''}${t.photo_count} photos</div>
+        </div>
+      </a>`).join('') : '<p class="muted">Nothing shared with you yet. When someone gives you a memento and lets you keep the album, it shows up here.</p>')
+    : (albums.length ? albums.map(t => `
+      <a class="trip" href="/album/${t.id}">
+        <div class="cover" style="${cover(t.cover_photo)}"></div>
+        <div class="meta">
+          <h3>${esc(t.title)}</h3>
+          <div class="muted small">${esc(dateRange(t.recap.start, t.recap.end) || 'No photos yet')}</div>
+          <div class="muted small">${t.photo_count} photos · ${t.memento_count} memento${t.memento_count === 1 ? '' : 's'}</div>
+        </div>
+      </a>`).join('') : '<p class="muted">No albums yet. Create one for a trip, an event or any occasion, then add photos.</p>');
+}
+$('#fMine').onclick = () => show('mine');
+$('#fShared').onclick = () => show('shared');
 
 $('#authForm').onsubmit = async e => {
   e.preventDefault();

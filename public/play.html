@@ -371,8 +371,9 @@ $('#pp').onclick = e => { e.stopPropagation(); togglePause(); };
 function exitShow() {
   clearTimeout(timer);
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  const fromAlbum = new URLSearchParams(location.search).get('album');
-  location.href = !isMemento ? `/album/${parts[2]}` : /^[a-z0-9]{6,20}$/.test(fromAlbum || '') ? `/album/${fromAlbum}` : '/shelf';
+  const q = new URLSearchParams(location.search), fromAlbum = q.get('album');
+  location.href = !isMemento ? `/album/${parts[2]}` : /^[a-z0-9]{6,20}$/.test(fromAlbum || '') ? `/album/${fromAlbum}`
+    : q.get('from') === 'albums' ? '/albums?view=shared' : '/shelf';
 }
 $('#exit').onclick = e => { e.stopPropagation(); exitShow(); };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !document.fullscreenElement) exitShow(); });

@@ -114,6 +114,8 @@
   <div id="giftFields" class="hide">
     <label>From</label><input id="mFrom" placeholder="e.g. Maya and Leo" maxlength="80">
     <label>Message shown before the photos</label><textarea id="mMsg" maxlength="1000" placeholder="Grandma, we found this in Lisbon and thought of you."></textarea>
+    <label class="switch" id="albumOpt"><input type="checkbox" id="mAlbum">Let them keep this album in their Albums</label>
+    <p class="muted small" id="albumOptHint" style="margin-top:0">They can open the slideshow from their Albums too, not just by scanning. They see only the photos you show recipients, and can't change anything.</p>
   </div>
   <div class="row actions"><button class="primary" id="mNext">Next: teach the camera</button><button id="mCancel">Cancel</button></div>
 </div></div>
@@ -251,7 +253,8 @@ function renderMementos() {
         <div class="status ${cls}">${esc(text)}</div>
         ${m.message ? `<div class="small" style="margin-bottom:6px">“${esc(m.message)}”${m.from_name ? ` — ${esc(m.from_name)}` : ''}</div>` : ''}
         <div class="acts">${actions(m)}</div>
-        ${m.status === 'mine' ? '' : `<label class="switch"><input type="checkbox" data-dl="${m.id}" ${m.allow_download ? 'checked' : ''}>Let them save photos</label>`}
+        ${m.status === 'mine' ? '' : `<label class="switch"><input type="checkbox" data-alb="${m.id}" ${m.allow_album ? 'checked' : ''}>Let them keep this album in their Albums</label>
+        <label class="switch"><input type="checkbox" data-dl="${m.id}" ${m.allow_download ? 'checked' : ''}>Let them save photos</label>`}
         ${m.replies.map(r => `<div class="reply"><b>${esc(r.name || 'Someone')}</b>: ${esc(r.text)}</div>`).join('')}
       </div>
     </div>`;
@@ -260,6 +263,12 @@ function renderMementos() {
 
 // The owner decides whether whoever has a gifted memento may save the album's photos.
 document.addEventListener('change', async e => {
+  const alb = e.target.closest('[data-alb]');
+  if (alb) {
+    try { await api(`/api/mementos/${alb.dataset.alb}/album`, { method: 'PUT', body: { allow: alb.checked } }); toast(alb.checked ? 'The album shows in their Albums' : 'Removed from their Albums. The memento still works on their shelf.'); }
+    catch (err) { alb.checked = !alb.checked; toast(err.message); }
+    return;
+  }
   const box = e.target.closest('[data-dl]'); if (!box) return;
   try {
     await api(`/api/mementos/${box.dataset.dl}/download`, { method: 'PUT', body: { allow: box.checked } });
@@ -537,6 +546,8 @@ function openMemento(m) {
   editing = m || null;
   $('#memHead').textContent = m ? 'Edit memento' : 'New memento';
   $('#mLabel').value = m?.label || ''; $('#mFrom').value = m?.from_name || ''; $('#mMsg').value = m?.message || '';
+  $('#mAlbum').checked = false;
+  $('#albumOpt').classList.toggle('hide', !!m); $('#albumOptHint').classList.toggle('hide', !!m);
   $('#whoBlock').classList.toggle('hide', !!m);
   document.querySelector('input[name=who][value=me]').checked = true;
   $('#giftFields').classList.toggle('hide', !m);
@@ -552,7 +563,7 @@ $('#mNext').onclick = async () => {
   if (!body.label) return toast('Give it a name first.');
   const gift = document.querySelector('input[name=who]:checked').value === 'gift';
   $('#memModal').classList.add('hide');
-  const { id } = await api(`/api/trips/${tripId}/mementos`, { method: 'POST', body: { ...body, gift } });
+  const { id } = await api(`/api/trips/${tripId}/mementos`, { method: 'POST', body: { ...body, gift, allow_album: gift && $('#mAlbum').checked } });
   trip.mementos.push({ id });
   const taught = await teach(id, true);
   await load();
