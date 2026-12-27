@@ -29,6 +29,7 @@
   .leaflet-tile-pane { filter: saturate(.55) brightness(.92) contrast(1.05); }
   .leaflet-tooltip.stop { background: rgba(12,43,31,.88); color: #F8F4E9; border: 0; border-radius: 999px; padding: 2px 9px; font: 500 12px var(--sans); box-shadow: none; }
   .leaflet-tooltip.stop::before { display: none; }
+  .leaflet-tooltip.stop.via { background: rgba(248,244,233,.92); color: #123D2D; font-size: 11px; }
   .stop-in { animation: pop .45s ease-out both; }
   @keyframes pop { from { opacity: 0; transform: scale(.4); } to { opacity: 1; transform: scale(1); } }
   /* Follow-along map in the corner of each photo; tap to fold it away */
@@ -88,10 +89,11 @@ async function init() {
   }
   document.title = data.title;
   const k = data.memento;
-  slides.push({ type: 'intro', ms: 12000 });
+  slides.push({ type: 'intro', ms: 12000 });  // lengthened below to fit the map's journey
   if (k?.message) slides.push({ type: 'message', ms: Math.min(14000, 6000 + k.message.length * 60) });
   for (const p of data.photos) slides.push({ type: 'photo', p, ms: 5500 });
-  path = buildPath(data.recap?.route || []);
+  path = buildPath(data.recap?.route || [], data.recap?.modes || []);
+  if (path.length) slides[0].ms = Math.max(12000, journeyPlan().reduce((a, p) => a + p.ms + (p.zoom ? ZOOM_MS : 0), 0) + 3500);
   if (path.length > 1) slides.push({ type: 'finale', ms: 10000 });
   slides.push({ type: 'end', ms: 0 });
   $('#dots').innerHTML = slides.map(() => '<i></i>').join('');
@@ -149,7 +151,7 @@ function show(n) {
   const next = slides[i + 1];
   if (next?.type === 'photo') new Image().src = next.p.url;
   stopDrawing();
-  if (slides[i].type === 'intro' && path.length) setTimeout(() => drawMap(el.querySelector('#map'), 4200), 400);
+  if (slides[i].type === 'intro' && path.length) setTimeout(() => drawMap(el.querySelector('#map'), 0, true), 600);
   if (slides[i].type === 'finale') setTimeout(() => drawMap(el.querySelector('#fmap'), 3200), 300);
   follow(slides[i]);
   if (slides[i].type === 'end') wireEnd(el);
@@ -169,16 +171,19 @@ $('#save').onclick = async e => {
 const TILES = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
 const toRad = x => x * Math.PI / 180;
 const km = (a, b) => { const dLat = toRad(b[0] - a[0]), dLng = toRad(b[1] - a[1]); const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a[0])) * Math.cos(toRad(b[0])) * Math.sin(dLng / 2) ** 2; return 12742 * Math.asin(Math.sqrt(h)); };
-// The route in photo order. Long jumps (flights) bend into arcs so they read as travel, not as a road.
-function buildPath(route) {
-  const out = [];
+// The route in order. Flights bend into arcs so they read as travel, not as a road: legs marked as flights,
+// and long jumps between photos. Train, car, bus and boat legs stay straight.
+let routeAt = [];  // route index → index in the drawn path
+function buildPath(route, modes) {
+  const out = []; routeAt = [];
   route.forEach((p, k) => {
-    const prev = route[k - 1];
-    if (prev && km(prev, p) > 150) {
+    const prev = route[k - 1], mode = modes[k] || 'auto';
+    if (prev && (mode === 'plane' || (mode === 'auto' && km(prev, p) > 150))) {
       const [a0, a1] = prev, [b0, b1] = p, d0 = b0 - a0, d1 = b1 - a1;
       const c = [(a0 + b0) / 2 - d1 * 0.18, (a1 + b1) / 2 + d0 * 0.18];
       for (let t = 1 / 24; t < 1; t += 1 / 24) out.push([(1 - t) ** 2 * a0 + 2 * (1 - t) * t * c[0] + t * t * b0, (1 - t) ** 2 * a1 + 2 * (1 - t) * t * c[1] + t * t * b1]);
     }
+    routeAt[k] = out.length;
     out.push(p);
   });
   return out;
@@ -195,37 +200,71 @@ const baseMap = (node, opts = {}) => {
   m.attributionControl.setPrefix(false);
   return m;
 };
-// Draw the route as if travelling it: the gold line grows from the first photo to the last, and each place appears as the line reaches it.
+// Draw the route as if travelling it: the gold line grows and each place appears as the line reaches it.
+// The opening map tells the journey in parts: the trip there with the whole route in view, then a zoom into
+// the destination while the line traces where you went, then back out for the trip home.
+const ZOOM_MS = 1800;
+function journeyPlan() {
+  const last = path.length - 1, sp = data.recap?.span;
+  if (!sp || routeAt[sp[0]] == null) return [{ from: 0, to: last, ms: 6000, view: 'all' }];
+  const a = routeAt[sp[0]], b = routeAt[sp[1]], plan = [];
+  if (a > 0) plan.push({ from: 0, to: a, ms: 3800, view: 'all' });
+  plan.push({ from: a, to: b, ms: b > a ? 5200 : 600, view: 'trip', zoom: a > 0 });
+  if (b < last) plan.push({ from: b, to: last, ms: 3800, view: 'all', zoom: true });
+  return plan;
+}
 let drawing = 0;
 const stopDrawing = () => { drawing++; };
-function drawMap(node, ms) {
+function drawMap(node, ms, journey = false) {
   if (!node || !window.L || !path.length) return;
   const m = baseMap(node);
   L.polyline(path, { color: '#F8F4E9', weight: 3, opacity: .35 }).addTo(m);
   const line = L.polyline([path[0]], { color: '#D9A441', weight: 4, lineCap: 'round' }).addTo(m);
-  m.fitBounds(L.latLngBounds(path), { padding: [28, 28], maxZoom: 12 });
+  const all = L.latLngBounds(path), sp = data.recap?.span;
+  const tripBounds = sp && routeAt[sp[0]] != null ? L.latLngBounds(path.slice(routeAt[sp[0]], routeAt[sp[1]] + 1)) : all;
+  const fit = (bounds, animate) => animate
+    ? m.flyToBounds(bounds, { padding: [34, 34], maxZoom: 12, duration: ZOOM_MS / 1000 })
+    : m.fitBounds(bounds, { padding: [28, 28], maxZoom: 12, animate: false });
+  const plan = journey ? journeyPlan() : [{ from: 0, to: path.length - 1, ms, view: 'all' }];
+  fit(plan[0].view === 'trip' ? tripBounds : all, false);
   const stops = (data.recap.places || []).filter(p => p.lat != null).map(p => ({ ...p, at: nearestIndex([p.lat, p.lng]) }));
   // Labels of stops close together go on alternate sides so they don't cover each other.
   stops.forEach((st, k) => { const near = stops.slice(0, k).filter(o => km([o.lat, o.lng], [st.lat, st.lng]) < 400); st.below = near.length % 2 === 1; });
   const head = L.circleMarker(path[0], { radius: 6, color: '#fff', weight: 2, fillColor: '#D9A441', fillOpacity: 1 }).addTo(m);
   const lens = [0]; for (let k = 1; k < path.length; k++) lens.push(lens[k - 1] + Math.max(km(path[k - 1], path[k]), .05));
-  const total = lens[lens.length - 1] || 1, me = ++drawing, t0 = performance.now();
-  const shown = new Set();
-  const step = now => {
-    if (me !== drawing) return;
-    const f = Math.min(1, (now - t0) / ms), eased = 1 - (1 - f) ** 2, target = eased * total;
-    let k = 0; while (k < lens.length - 1 && lens[k + 1] <= target) k++;
-    const seg = k < path.length - 1 ? (target - lens[k]) / (lens[k + 1] - lens[k]) : 0;
-    const tip = k < path.length - 1 ? [path[k][0] + (path[k + 1][0] - path[k][0]) * seg, path[k][1] + (path[k + 1][1] - path[k][1]) * seg] : path[k];
-    line.setLatLngs([...path.slice(0, k + 1), tip]); head.setLatLng(tip);
-    for (const s of stops) if (!shown.has(s.name) && s.at <= k + (f >= 1 ? path.length : 0)) {
+  const me = ++drawing, shown = new Set();
+  const label = upto => {
+    for (const s of stops) if (!shown.has(s.name) && s.at <= upto) {
       shown.add(s.name);
-      const mk = L.circleMarker([s.lat, s.lng], { radius: 6, color: '#fff', weight: 2, fillColor: '#123D2D', fillOpacity: 1, className: 'stop-in' }).addTo(m);
-      mk.bindTooltip(s.name, { permanent: true, direction: s.below ? 'bottom' : 'top', offset: [0, s.below ? 6 : -6], className: 'stop' });
+      const via = s.kind === 'via';
+      const mk = L.circleMarker([s.lat, s.lng], { radius: via ? 4 : 6, color: '#fff', weight: 2, fillColor: via ? '#D9A441' : '#123D2D', fillOpacity: 1, className: 'stop-in' }).addTo(m);
+      mk.bindTooltip(s.name, { permanent: true, direction: s.below ? 'bottom' : 'top', offset: [0, s.below ? 6 : -6], className: 'stop' + (via ? ' via' : '') });
     }
-    if (f < 1) requestAnimationFrame(step);
   };
-  requestAnimationFrame(step);
+  // Run each part in turn: zoom first if the part asks for it, then grow the line through its stretch of the route.
+  const runPart = n => {
+    if (me !== drawing || n >= plan.length) return;
+    const part = plan[n];
+    const go = () => {
+      if (me !== drawing) return;
+      // Arriving at the destination: name its places straight away.
+      if (part.view === 'trip') for (const st of stops) if (!st.kind && st.at <= part.to) st.at = Math.min(st.at, part.from);
+      const total = lens[part.to] - lens[part.from] || 1, t0 = performance.now();
+      const step = now => {
+        if (me !== drawing) return;
+        const f = Math.min(1, (now - t0) / part.ms), eased = f < .5 ? 2 * f * f : 1 - (-2 * f + 2) ** 2 / 2, target = lens[part.from] + eased * total;
+        let k = part.from; while (k < part.to && lens[k + 1] <= target) k++;
+        const seg = k < part.to ? (target - lens[k]) / (lens[k + 1] - lens[k]) : 0;
+        const tip = k < part.to ? [path[k][0] + (path[k + 1][0] - path[k][0]) * seg, path[k][1] + (path[k + 1][1] - path[k][1]) * seg] : path[k];
+        line.setLatLngs([...path.slice(0, k + 1), tip]); head.setLatLng(tip);
+        label(f >= 1 ? part.to : k);
+        if (f < 1) requestAnimationFrame(step); else setTimeout(() => runPart(n + 1), 250);
+      };
+      requestAnimationFrame(step);
+    };
+    if (part.zoom) { fit(part.view === 'trip' ? tripBounds : all, true); setTimeout(go, ZOOM_MS + 100); } else go();
+  };
+  runPart(0);
 }
 // The corner map: follows each photo to where it was taken, with the road so far in gold.
 let mini = null, miniDone = null, miniHere = null, lastIdx = 0, lastAt = null;

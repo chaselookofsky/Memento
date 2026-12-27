@@ -67,11 +67,18 @@
   <div class="card">
     <h2>Map</h2>
     <label class="switch" style="font-size:16px"><input type="checkbox" id="showRoute">Show the route in the slideshow</label>
-    <div class="ends">
+    <p class="muted small" style="margin:8px 0 0">Optional: where the trip began and finished, and any stops on the way, like a layover or a change of trains. Only cities are used, never an address.</p>
+    <div class="itin">
       <div class="end-row"><span class="muted small">Start</span><button class="end-btn" data-end="start" id="startBtn"></button></div>
+      <div id="outList"></div>
+      <button class="linkish add-stop" data-dir="out">+ Add a stop on the way there</button>
+      <div class="leg-row" id="arriveRow"><span class="muted small">Then on to the trip by</span><select id="arriveBy" class="mode"></select></div>
+      <div class="itin-mid">Your photos</div>
+      <div id="backList"></div>
+      <button class="linkish add-stop" data-dir="back">+ Add a stop on the way home</button>
+      <div class="leg-row" id="homeRow"><span class="muted small" id="homeLabel">Then home by</span><select id="homeBy" class="mode"></select></div>
       <div class="end-row"><span class="muted small">End</span><button class="end-btn" data-end="end" id="endBtn"></button></div>
     </div>
-    <p class="muted small" style="margin:4px 0 0">Optional. Where the trip began and finished, like the city you flew out of. Only the city is used, never an address.</p>
     <p class="muted small" id="mapText" style="margin-bottom:8px"></p>
     <button id="addPlaces" class="hide"></button>
   </div>
@@ -267,6 +274,7 @@ function renderMap() {
     const c = trip[k + '_place'], b = $('#' + k + 'Btn');
     b.innerHTML = c ? `${esc(c.name)} <span class="muted">· Change</span>` : `<span class="muted">Add a city</span>`;
   }
+  renderItinerary();
   const n = trip.photos.length - missing.length;
   $('#mapText').textContent = !trip.photos.length ? 'Add photos and the route builds itself from where they were taken.'
     : `${n} of ${trip.photos.length} photos have a place. Photos taken within about 1 km of your home are always left off the map, so it never shows where you live. Hidden photos are left off too.`;
@@ -277,17 +285,55 @@ $('#showRoute').onchange = async e => {
   try { await api(`/api/trips/${tripId}/route`, { method: 'PUT', body: { show: e.target.checked } }); trip.show_route = e.target.checked; toast(e.target.checked ? 'The route shows in the slideshow' : 'No route in the slideshow'); }
   catch (err) { e.target.checked = !e.target.checked; toast(err.message); }
 };
-// Start and end cities: search shows cities and towns only.
-document.querySelectorAll('.end-btn').forEach(b => b.onclick = () => citySheet(b.dataset.end));
-function citySheet(which) {
-  const cur = trip[which + '_place'];
+// ----- Start, stops on the way, end -----
+const MODES = [['', 'How?'], ['plane', '✈︎ Flight'], ['train', '🚆 Train'], ['car', '🚗 Car'], ['bus', '🚌 Bus'], ['boat', '⛴ Boat'], ['other', 'Other']];
+const modeSelect = (v, attrs = '') => `<select class="mode" ${attrs}>${MODES.map(([k, l]) => `<option value="${k}" ${(v || '') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+function renderItinerary() {
+  const it = trip.itinerary;
+  const row = (dir, v, i) => `<div class="stop-row">${modeSelect(v.by, `data-dir="${dir}" data-i="${i}" aria-label="How you got to ${esc(v.name)}"`)}<span class="grow">${esc(v.name)}</span>
+    <button class="linkish" data-rm="${dir}" data-i="${i}" aria-label="Remove ${esc(v.name)}">Remove</button></div>`;
+  $('#outList').innerHTML = it.out.map((v, i) => row('out', v, i)).join('');
+  $('#backList').innerHTML = it.back.map((v, i) => row('back', v, i)).join('');
+  $('#arriveBy').innerHTML = MODES.map(([k, l]) => `<option value="${k}" ${(it.arrive_by || '') === k ? 'selected' : ''}>${l}</option>`).join('');
+  $('#homeBy').innerHTML = MODES.map(([k, l]) => `<option value="${k}" ${(it.home_by || '') === k ? 'selected' : ''}>${l}</option>`).join('');
+  $('#arriveRow').classList.toggle('hide', !(trip.start_place || it.out.length));
+  $('#homeRow').classList.toggle('hide', !trip.end_place);
+  $('#homeLabel').textContent = trip.end_place ? `Then on to ${trip.end_place.name} by` : 'Then home by';
+}
+async function saveItinerary(msg) {
+  try { await api(`/api/trips/${tripId}/ends`, { method: 'PUT', body: { itinerary: trip.itinerary } }); if (msg) toast(msg); renderItinerary(); setTimeout(load, 1500); }
+  catch (err) { toast(err.message); load(); }
+}
+$('#arriveBy').onchange = e => { trip.itinerary.arrive_by = e.target.value || null; saveItinerary('Saved'); };
+$('#homeBy').onchange = e => { trip.itinerary.home_by = e.target.value || null; saveItinerary('Saved'); };
+document.querySelector('.itin').addEventListener('change', e => {
+  const sel = e.target.closest('select[data-dir]'); if (!sel) return;
+  trip.itinerary[sel.dataset.dir][sel.dataset.i].by = sel.value || null; saveItinerary('Saved');
+});
+document.querySelector('.itin').addEventListener('click', e => {
+  const rm = e.target.closest('[data-rm]'); if (rm) { const v = trip.itinerary[rm.dataset.rm].splice(rm.dataset.i, 1)[0]; saveItinerary(`${v.name} removed`); return; }
+  const add = e.target.closest('.add-stop');
+  if (add) citySheet(add.dataset.dir === 'out' ? 'Add a stop on the way there' : 'Add a stop on the way home', c => {
+    trip.itinerary[add.dataset.dir].push({ ...c, by: null }); saveItinerary(`${c.name} added. Pick how you got there.`);
+  });
+});
+document.querySelectorAll('.end-btn').forEach(b => b.onclick = () => {
+  const which = b.dataset.end, cur = trip[which + '_place'];
+  const put = async v => {
+    try { await api(`/api/trips/${tripId}/ends`, { method: 'PUT', body: { [which]: v } }); toast(v ? `${which === 'start' ? 'Starts' : 'Ends'} in ${v.name}. The map updates in a moment.` : 'Removed'); load(); }
+    catch (err) { toast(err.message); }
+  };
+  citySheet(which === 'start' ? 'Where did the trip start?' : 'Where did the trip end?', put, cur ? () => put(null) : null);
+});
+// City search (cities and towns only). Calls onPick with {name, lat, lng}.
+function citySheet(title, onPick, onClear) {
   const wrap = document.createElement('div'); wrap.className = 'modal';
   wrap.innerHTML = `<div class="card">
-    <h2>${which === 'start' ? 'Where did the trip start?' : 'Where did the trip end?'}</h2>
-    <p class="muted small">Pick a city. The map ${which === 'start' ? 'starts' : 'ends'} at the city centre, not at any address.</p>
-    <input id="cq" placeholder="City or town" autocomplete="off" enterkeyhint="search" value="">
+    <h2>${esc(title)}</h2>
+    <p class="muted small">Pick a city. The map uses the city centre, not any address.</p>
+    <input id="cq" placeholder="City or town" autocomplete="off" enterkeyhint="search">
     <div id="cres" class="small"></div>
-    <div class="actions row">${cur ? '<button id="cclear">Remove</button>' : ''}<button id="ccancel" style="margin-left:auto">Cancel</button></div>
+    <div class="actions row">${onClear ? '<button id="cclear">Remove</button>' : ''}<button id="ccancel" style="margin-left:auto">Cancel</button></div>
   </div>`;
   document.body.appendChild(wrap);
   const close = () => wrap.remove();
@@ -306,12 +352,8 @@ function citySheet(which) {
   };
   q.oninput = () => { clearTimeout(timer); timer = setTimeout(search, 600); };
   q.onkeydown = e => { if (e.key === 'Enter') { clearTimeout(timer); search(); } };
-  const save = async v => {
-    try { await api(`/api/trips/${tripId}/ends`, { method: 'PUT', body: { [which]: v } }); close(); toast(v ? `${which === 'start' ? 'Starts' : 'Ends'} in ${v.name}. The map updates in a moment.` : 'Removed'); load(); }
-    catch (err) { toast(err.message); }
-  };
-  out.onclick = e => { const b = e.target.closest('.place-pick'); if (b) { const r = results[b.dataset.i]; save({ name: r.name, lat: r.lat, lng: r.lng }); } };
-  const clr = wrap.querySelector('#cclear'); if (clr) clr.onclick = () => save(null);
+  out.onclick = e => { const b = e.target.closest('.place-pick'); if (b) { const r = results[b.dataset.i]; close(); onPick({ name: r.name, lat: r.lat, lng: r.lng }); } };
+  const clr = wrap.querySelector('#cclear'); if (clr) clr.onclick = () => { close(); onClear(); };
 }
 $('#addPlaces').onclick = () => placeSheet(trip.photos.filter(p => p.lat == null).map(p => p.id), true);
 

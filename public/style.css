@@ -122,6 +122,11 @@ body.hide-scanbar .scanbar { display: none; }
 .linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--green); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .support-note .linkish { color: var(--muted); }
 /* Album map: start and end cities */
-.ends { display: grid; gap: 8px; margin: 10px 0 4px; }
+.itin { display: grid; gap: 8px; margin: 12px 0 6px; }
+.stop-row, .leg-row { display: flex; align-items: center; gap: 8px; padding-left: 56px; font-size: 15px; }
+.leg-row { justify-content: space-between; }
+select.mode { width: auto; margin: 0; padding: 6px 8px; font-size: 14px; border-radius: 10px; }
+.add-stop { justify-self: start; margin-left: 56px; font-size: 14px; }
+.itin-mid { margin-left: 56px; padding: 6px 12px; border-left: 2px dashed var(--gold); color: var(--gold-ink); font-size: 12px; letter-spacing: .14em; text-transform: uppercase; }
 .end-row { display: grid; grid-template-columns: 48px 1fr; align-items: center; gap: 8px; }
 .end-btn { text-align: left; border-radius: 12px; padding: 10px 12px; }

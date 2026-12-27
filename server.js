@@ -96,6 +96,8 @@ addCol('photos', 'loc_manual', 'INTEGER DEFAULT 0'); // 1 when the location was 
 addCol('trips', 'show_route', 'INTEGER DEFAULT 1');  // show the route map in the slideshow
 addCol('trips', 'start_place', 'TEXT');              // optional city the trip started from: {name, lat, lng}, city-level only
 addCol('trips', 'end_place', 'TEXT');                // optional city the trip ended in
+// Layovers: { out: [{name,lat,lng,by}], back: [...], arrive_by, home_by }. "by" is how you got to that stop.
+addCol('trips', 'itinerary', 'TEXT');
 addCol('photos', 'thumb_bytes', 'INTEGER');
 db.exec(`
 CREATE TABLE IF NOT EXISTS events (t INTEGER NOT NULL, user_id TEXT, type TEXT NOT NULL, n INTEGER DEFAULT 1);
@@ -274,7 +276,10 @@ const tripPhotos = (tripId, guestOnly) => db.prepare(
    ORDER BY sort_order IS NULL, sort_order, COALESCE(taken_at, created_at), created_at`
 ).all(tripId);
 const tripOut = t => t && { ...t, recap: JSON.parse(t.recap || '{}'), show_route: t.show_route !== 0,
-  start_place: t.start_place ? JSON.parse(t.start_place) : null, end_place: t.end_place ? JSON.parse(t.end_place) : null };
+  start_place: t.start_place ? JSON.parse(t.start_place) : null, end_place: t.end_place ? JSON.parse(t.end_place) : null,
+  itinerary: itineraryOf(t) };
+const MODES = ['plane', 'train', 'car', 'bus', 'boat', 'other'];
+const itineraryOf = t => { const v = t.itinerary ? JSON.parse(t.itinerary) : {}; return { out: v.out || [], back: v.back || [], arrive_by: v.arrive_by || null, home_by: v.home_by || null }; };
 // What the slideshow gets: no route when the owner turned it off.
 const viewRecap = t => t.show_route ? t.recap : { ...t.recap, route: [], places: (t.recap.places || []).map(({ name }) => ({ name })) };
 // Each photo's spot for the follow-along map: rounded, and never near the owner's home.
@@ -478,28 +483,36 @@ async function refreshRecap(tripId) {
   // Photos taken around the owner's home never appear on the map or as a place, so recipients can't see where they live.
   const home = ownerHome(tripId);
   const pts = located.filter(p => !nearHome(home, p));
-  // Start and end cities the owner chose. They're city centres, never an address, so they aren't filtered by home.
-  const ends = db.prepare('SELECT start_place, end_place FROM trips WHERE id=?').get(tripId) || {};
-  const start = ends.start_place ? JSON.parse(ends.start_place) : null, end = ends.end_place ? JSON.parse(ends.end_place) : null;
-  // Distance counts the legs from the start city to the first photo and from the last photo to the end city.
-  if (start && located.length) km += hav(start, located[0]);
-  if (end && located.length) km += hav(located[located.length - 1], end);
-  if (start && end && !located.length) km += hav(start, end);
+  // The owner's start city, stops on the way there, the photos, stops on the way home, and end city.
+  // These are city centres, never an address, so they aren't filtered by home.
+  const tr = db.prepare('SELECT start_place, end_place, itinerary FROM trips WHERE id=?').get(tripId) || {};
+  const start = tr.start_place ? JSON.parse(tr.start_place) : null, end = tr.end_place ? JSON.parse(tr.end_place) : null;
+  const it = itineraryOf(tr);
+  const pre = [...(start ? [{ ...start, kind: 'start' }] : []), ...it.out.map(v => ({ ...v, kind: 'via' }))];
+  const post = [...it.back.map(v => ({ ...v, kind: 'via' })), ...(end ? [{ ...end, kind: 'end', by: it.home_by }] : [])];
+  const chain = list => { let d = 0; for (let i = 1; i < list.length; i++) d += hav(list[i - 1], list[i]); return d; };
+  // Distance adds the legs before the first photo and after the last one.
+  km += located.length ? chain([...pre, located[0]]) + chain([located[located.length - 1], ...post]) : chain([...pre, ...post]);
   const stops = [];
   for (const p of pts) {
     const near = stops.find(s => hav(s, p) < 25);
     if (near) near.n++; else stops.push({ lat: p.lat, lng: p.lng, n: 1 });
   }
-  let route = pts.map(p => [Number(p.lat.toFixed(4)), Number(p.lng.toFixed(4))]);
-  if (route.length > 400) route = route.filter((_, i) => i % Math.ceil(route.length / 400) === 0);
-  if (start) route.unshift([start.lat, start.lng]);
-  if (end) route.push([end.lat, end.lng]);
+  let photoRoute = pts.map(p => [Number(p.lat.toFixed(4)), Number(p.lng.toFixed(4))]);
+  if (photoRoute.length > 400) photoRoute = photoRoute.filter((_, i) => i % Math.ceil(photoRoute.length / 400) === 0);
+  // modes[i] is how you travelled to route[i]: a chosen mode, or 'auto' (the slideshow treats long jumps as flights).
+  const route = [...pre.map(v => [v.lat, v.lng]), ...photoRoute, ...post.map(v => [v.lat, v.lng])];
+  const modes = [...pre.map(v => v.kind === 'start' ? null : v.by || 'auto'), ...photoRoute.map((_, i) => i === 0 && pre.length ? it.arrive_by || 'auto' : 'auto'),
+    ...post.map(v => v.by || 'auto')];
+  if (!photoRoute.length && post.length && pre.length) modes[pre.length] = post[0].by || it.arrive_by || 'auto';
   const recap = {
     start: dated.length ? Math.min(...dated) : null,
     end: dated.length ? Math.max(...dated) : null,
     days: dated.length ? Math.round((Math.max(...dated) - Math.min(...dated)) / 864e5) + 1 : null,
     km: Math.round(km), photos: photos.length, located: located.length,
-    route,
+    route, modes,
+    // Which part of the route is the trip itself (the photos), between the travel there and back.
+    span: photoRoute.length ? [pre.length, pre.length + photoRoute.length - 1] : null,
     places: [], countries: []
   };
   for (const s of stops.slice(0, 10)) {
@@ -507,11 +520,17 @@ async function refreshRecap(tripId) {
     if (p.city && !recap.places.some(x => x.name === p.city)) recap.places.push({ name: p.city, lat: s.lat, lng: s.lng });
     if (p.country && !recap.countries.includes(p.country)) recap.countries.push(p.country);
   }
-  // The chosen start and end cities bookend the list of places (once each).
+  // Start city and stops on the way there come first, then the trip's places, then stops on the way home and the end city.
+  // Each place is listed once (London on the way there and back is one place).
   const same = (a, b) => a.name.toLowerCase() === b.name.toLowerCase() || hav(a, b) < 15;
-  if (start) { recap.places = recap.places.filter(x => !same(x, start)); recap.places.unshift({ name: start.name, lat: start.lat, lng: start.lng, kind: 'start' }); }
-  if (end && !(start && same(start, end))) { recap.places = recap.places.filter(x => !same(x, end)); recap.places.push({ name: end.name, lat: end.lat, lng: end.lng, kind: 'end' }); }
-  else if (end) recap.places[0].kind = 'start-end';
+  const placed = [];
+  for (const v of [...pre, ...recap.places, ...post]) {
+    const twin = placed.find(x => same(x, v));
+    if (!twin) placed.push({ name: v.name, lat: v.lat, lng: v.lng, ...(v.kind ? { kind: v.kind } : {}) });
+    else if (twin.kind === 'start' && v.kind === 'end') twin.kind = 'start-end';
+    else if (v.kind && !twin.kind) twin.kind = v.kind; // a photo place that was also a layover isn't a destination
+  }
+  recap.places = placed;
   db.prepare('UPDATE trips SET recap=? WHERE id=?').run(JSON.stringify(recap), tripId);
   scheduleSummary(tripId);
   return recap;
@@ -1046,6 +1065,13 @@ app.put('/api/trips/:id/ends', requireUser, (req, res) => {
     const c = cityOf(req.body[k]);
     if (c === undefined) return res.status(400).json({ error: 'Pick a city from the list.' });
     out[k] = c;
+  }
+  if ('itinerary' in req.body) {
+    const v = req.body.itinerary || {}, mode = m => (MODES.includes(m) ? m : null);
+    const list = arr => { const o = []; for (const x of (Array.isArray(arr) ? arr : []).slice(0, 8)) { const c = cityOf(x); if (!c) return null; o.push({ ...c, by: mode(x.by) }); } return o; };
+    const it = { out: list(v.out), back: list(v.back), arrive_by: mode(v.arrive_by), home_by: mode(v.home_by) };
+    if (!it.out || !it.back) return res.status(400).json({ error: 'Pick each stop from the list.' });
+    db.prepare('UPDATE trips SET itinerary=? WHERE id=?').run(JSON.stringify(it), t.id);
   }
   if ('start' in out) db.prepare('UPDATE trips SET start_place=? WHERE id=?').run(out.start ? JSON.stringify(out.start) : null, t.id);
   if ('end' in out) db.prepare('UPDATE trips SET end_place=? WHERE id=?').run(out.end ? JSON.stringify(out.end) : null, t.id);
