@@ -64,6 +64,13 @@
   </div>
 
   <div class="card">
+    <h2>Map</h2>
+    <label class="switch" style="font-size:16px"><input type="checkbox" id="showRoute">Show the route in the slideshow</label>
+    <p class="muted small" id="mapText" style="margin-bottom:8px"></p>
+    <button id="addPlaces" class="hide"></button>
+  </div>
+
+  <div class="card">
     <h2>Help from support</h2>
     <p class="muted small" id="supText"></p>
     <button id="supBtn"></button>
@@ -117,6 +124,7 @@ async function load() {
   $('#dlAlbum').href = `/api/trips/${tripId}/download`;
   $('#dlAlbum').classList.toggle('hide', !trip.photos.length);
   renderSupport();
+  renderMap();
   const r = trip.recap;
   $('#dates').textContent = dateRange(r.start, r.end);
   $('#stats').innerHTML = recapStats(r);
@@ -127,6 +135,7 @@ async function load() {
         <button data-act="safe" data-id="${p.id}" data-v="${p.guest_safe ? 0 : 1}">${p.guest_safe ? 'Hide' : 'Show'}</button>
         <button data-act="cover" data-id="${p.id}" title="Use as cover">★</button>
         <button data-act="save" data-id="${p.id}" title="Save photo">⤓</button>
+        <button data-act="place" data-id="${p.id}" title="${p.lat != null ? esc(p.place || 'Change place') : 'Add a place'}" class="${p.lat != null ? '' : 'noplace'}">⌖</button>
         <button data-act="del" data-id="${p.id}" title="Delete">✕</button>
       </div>
     </div>`).join('');
@@ -247,6 +256,73 @@ document.addEventListener('change', async e => {
     toast(box.checked ? 'They can now save the photos they see' : 'Saving turned off. Copies they already saved stay with them.');
   } catch (err) { box.checked = !box.checked; toast(err.message); }
 });
+// ----- Map: route switch, and places for photos without one -----
+const dayOf = t => t ? new Date(t).toDateString() : null;
+function renderMap() {
+  const missing = trip.photos.filter(p => p.lat == null);
+  $('#showRoute').checked = trip.show_route;
+  const n = trip.photos.length - missing.length;
+  $('#mapText').textContent = !trip.photos.length ? 'Add photos and the route builds itself from where they were taken.'
+    : `${n} of ${trip.photos.length} photos have a place. Photos taken within about 1 km of your home are always left off the map, so it never shows where you live. Hidden photos are left off too.`;
+  $('#addPlaces').textContent = `Add a place to ${missing.length} photo${missing.length === 1 ? '' : 's'} without one`;
+  $('#addPlaces').classList.toggle('hide', !missing.length);
+}
+$('#showRoute').onchange = async e => {
+  try { await api(`/api/trips/${tripId}/route`, { method: 'PUT', body: { show: e.target.checked } }); trip.show_route = e.target.checked; toast(e.target.checked ? 'The route shows in the slideshow' : 'No route in the slideshow'); }
+  catch (err) { e.target.checked = !e.target.checked; toast(err.message); }
+};
+$('#addPlaces').onclick = () => placeSheet(trip.photos.filter(p => p.lat == null).map(p => p.id), true);
+
+// Search for a place and put it on one photo (optionally the other photos from that day without one), or on all of them.
+function placeSheet(ids, many = false) {
+  const photos = ids.map(i => trip.photos.find(p => p.id === i)).filter(Boolean);
+  const one = !many && photos.length === 1 ? photos[0] : null;
+  const sameDay = one ? trip.photos.filter(p => p.id !== one.id && p.lat == null && one.taken_at && dayOf(p.taken_at) === dayOf(one.taken_at)) : [];
+  const wrap = document.createElement('div'); wrap.className = 'modal';
+  wrap.innerHTML = `<div class="card">
+    <h2>${one ? (one.lat != null ? 'Change the place' : 'Add a place') : `Add a place to ${photos.length} photos`}</h2>
+    ${one ? `<div style="height:120px;border-radius:12px;background:var(--paper) center/cover;background-image:url('/media/${one.id}_t.jpg');margin-bottom:10px"></div>` : ''}
+    ${one?.lat != null ? `<p class="muted small">Now: ${esc(one.place || (one.loc_manual ? 'a place you picked' : 'from the camera'))}</p>` : ''}
+    <label for="pq">Where was ${one ? 'this' : 'this taken'}?</label>
+    <input id="pq" placeholder="A city, landmark or address" autocomplete="off" enterkeyhint="search">
+    <div id="pres" class="small"></div>
+    ${sameDay.length ? `<label class="switch"><input type="checkbox" id="pday" checked>Also the ${sameDay.length} other photo${sameDay.length === 1 ? '' : 's'} from that day without a place</label>` : ''}
+    <p class="muted small">Place search uses OpenStreetMap.</p>
+    <div class="actions row">${one?.loc_manual ? '<button id="pclear">Remove this place</button>' : ''}<button id="pcancel" style="margin-left:auto">Cancel</button></div>
+  </div>`;
+  document.body.appendChild(wrap);
+  const close = () => wrap.remove();
+  wrap.addEventListener('click', e => { if (e.target === wrap) close(); });
+  wrap.querySelector('#pcancel').onclick = close;
+  const q = wrap.querySelector('#pq'), out = wrap.querySelector('#pres');
+  setTimeout(() => q.focus(), 50);
+  let timer, results = [];
+  const search = async () => {
+    const text = q.value.trim(); if (text.length < 2) { out.innerHTML = ''; return; }
+    out.innerHTML = '<p class="muted">Searching…</p>';
+    try {
+      results = (await api('/api/places?q=' + encodeURIComponent(text))).places;
+      out.innerHTML = results.length ? results.map((r, i) => `<button class="place-pick" data-i="${i}"><b>${esc(r.name)}</b><span class="muted">${esc(r.detail)}</span></button>`).join('') : '<p class="muted">No places found. Try a nearby city.</p>';
+    } catch (err) { out.innerHTML = `<p class="muted">${esc(err.message)}</p>`; }
+  };
+  q.oninput = () => { clearTimeout(timer); timer = setTimeout(search, 600); };
+  q.onkeydown = e => { if (e.key === 'Enter') { clearTimeout(timer); search(); } };
+  out.onclick = async e => {
+    const b = e.target.closest('.place-pick'); if (!b) return;
+    const r = results[b.dataset.i];
+    const target = [...photos.map(p => p.id), ...(wrap.querySelector('#pday')?.checked ? sameDay.map(p => p.id) : [])];
+    try {
+      const done = await api(`/api/trips/${tripId}/locate`, { method: 'POST', body: { photo_ids: target, lat: r.lat, lng: r.lng, place: r.name } });
+      close(); toast(`${r.name} added to ${done.updated} photo${done.updated === 1 ? '' : 's'}. The map updates in a moment.`); load();
+    } catch (err) { toast(err.message); }
+  };
+  const clr = wrap.querySelector('#pclear');
+  if (clr) clr.onclick = async () => {
+    try { await api(`/api/trips/${tripId}/locate`, { method: 'POST', body: { photo_ids: [one.id], clear: true } }); close(); toast('Place removed'); load(); }
+    catch (err) { toast(err.message); }
+  };
+}
+
 // Support sees photos only when the owner opens this album to them, for 7 days.
 function renderSupport() {
   const until = trip.support_until;
@@ -318,6 +394,7 @@ document.addEventListener('click', async e => {
   try {
     if (act === 'safe') { await api(`/api/photos/${id}`, { method: 'PATCH', body: { guest_safe: b.dataset.v === '1' } }); load(); }
     if (act === 'save') { await savePhoto(`/api/photos/${id}/download`); }
+    if (act === 'place') { placeSheet([id]); }
     if (act === 'cover') { await api(`/api/trips/${tripId}`, { method: 'PATCH', body: { cover_photo: id } }); toast('Cover photo set'); }
     if (act === 'del' && confirm('Delete this photo?')) { await api(`/api/photos/${id}`, { method: 'DELETE' }); load(); }
     if (act === 'share') await sendInvite(m.invite_path, m.label);

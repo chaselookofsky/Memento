@@ -25,6 +25,25 @@
   .panel .stats { justify-content: center; }
   .panel .stat b { color: #fff; } .panel .stat span { color: #bcb1a4; }
   #map { height: min(26vh, 220px); border-radius: 14px; margin-top: 14px; }
+  #fmap { height: min(46vh, 420px); border-radius: 16px; margin: 16px 0 14px; }
+  .leaflet-tile-pane { filter: saturate(.55) brightness(.92) contrast(1.05); }
+  .leaflet-tooltip.stop { background: rgba(12,43,31,.88); color: #F8F4E9; border: 0; border-radius: 999px; padding: 2px 9px; font: 500 12px var(--sans); box-shadow: none; }
+  .leaflet-tooltip.stop::before { display: none; }
+  .stop-in { animation: pop .45s ease-out both; }
+  @keyframes pop { from { opacity: 0; transform: scale(.4); } to { opacity: 1; transform: scale(1); } }
+  /* Follow-along map in the corner of each photo; tap to fold it away */
+  #mini { position: fixed; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); width: min(34vw, 170px); aspect-ratio: 1; z-index: 9;
+    border-radius: 18px; overflow: hidden; border: 2px solid rgba(248,244,233,.85); box-shadow: 0 10px 30px -10px rgba(0,0,0,.7);
+    transition: opacity .6s, transform .4s, width .35s; opacity: 0; transform: translateY(8px); pointer-events: none; }
+  #mini.on { opacity: 1; transform: none; pointer-events: auto; }
+  #mini.folded { width: 46px; border-radius: 999px; }
+  #mini.folded #miniMap { visibility: hidden; }
+  #mini .pin { position: absolute; inset: 0; display: none; place-items: center; background: #123D2D; color: #D9A441; font-size: 22px; }
+  #mini.folded .pin { display: grid; }
+  #miniMap { position: absolute; inset: 0; }
+  #mini .leaflet-control-attribution { font-size: 8px; padding: 0 3px; }
+  .here { width: 14px; height: 14px; border-radius: 50%; background: #D9A441; border: 2px solid #fff; box-shadow: 0 0 0 0 rgba(217,164,65,.7); animation: ping 1.8s infinite; }
+  @keyframes ping { 70% { box-shadow: 0 0 0 12px rgba(217,164,65,0); } 100% { box-shadow: 0 0 0 0 rgba(217,164,65,0); } }
   .intro { max-height: calc(100dvh - 60px); overflow: hidden; }
   .lede { font: 500 clamp(17px, 3.6vw, 21px)/1.45 var(--serif); color: #f3ece2; margin: 6px 0 10px; }
   .hl { list-style: none; padding: 0; margin: 0 auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 8px; }
@@ -50,12 +69,13 @@
 <button id="exit" aria-label="Exit slideshow">✕ Exit</button>
 <div id="bar"><button id="save" hidden>Save</button><button id="pp">Pause</button><button id="tv">TV</button><button id="fs">Full screen</button></div>
 <div id="stage"></div>
+<div id="mini" aria-label="Map of where this photo was taken"><div id="miniMap"></div><div class="pin">⌖</div></div>
 
 <script type="module">
 import { $, api, esc, dateRange, recapStats, toast, savePhoto } from '/common.js';
 const parts = location.pathname.split('/');
 const isMemento = parts[1] === 'm';
-let data, slides = [], i = 0, timer = null, paused = false;
+let data, slides = [], i = 0, timer = null, paused = false, path = [];
 
 async function init() {
   try {
@@ -71,6 +91,8 @@ async function init() {
   slides.push({ type: 'intro', ms: 12000 });
   if (k?.message) slides.push({ type: 'message', ms: Math.min(14000, 6000 + k.message.length * 60) });
   for (const p of data.photos) slides.push({ type: 'photo', p, ms: 5500 });
+  path = buildPath(data.recap?.route || []);
+  if (path.length > 1) slides.push({ type: 'finale', ms: 10000 });
   slides.push({ type: 'end', ms: 0 });
   $('#dots').innerHTML = slides.map(() => '<i></i>').join('');
   show(0);
@@ -90,6 +112,12 @@ function render(s) {
       ${r.route?.length ? '<div id="map"></div>' : ''}
     </div>`;
   }
+  if (s.type === 'finale') return `${cover}<div class="panel intro">
+      <div class="sub" style="letter-spacing:.24em;text-transform:uppercase;font-size:12px;color:#D9A441;margin:0">The whole journey</div>
+      <h1 style="font-size:clamp(28px,6vw,44px);margin-top:6px">${esc(data.title)}</h1>
+      <div id="fmap"></div>
+      <div class="stats">${recapStats(r)}</div>
+    </div>`;
   if (s.type === 'message') return `${cover}<div class="panel"><div class="msg">“${esc(k.message)}”</div>${k.from_name ? `<div class="from">— ${esc(k.from_name)}</div>` : ''}</div>`;
   if (s.type === 'photo') {
     const portrait = s.p.h > s.p.w, screenPortrait = innerHeight > innerWidth;
@@ -120,7 +148,10 @@ function show(n) {
   [...$('#dots').children].forEach((d, j) => d.classList.toggle('done', j <= i));
   const next = slides[i + 1];
   if (next?.type === 'photo') new Image().src = next.p.url;
-  if (slides[i].type === 'intro' && data.recap?.route?.length) setTimeout(() => drawMap(el.querySelector('#map')), 50);
+  stopDrawing();
+  if (slides[i].type === 'intro' && path.length) setTimeout(() => drawMap(el.querySelector('#map'), 4200), 400);
+  if (slides[i].type === 'finale') setTimeout(() => drawMap(el.querySelector('#fmap'), 3200), 300);
+  follow(slides[i]);
   if (slides[i].type === 'end') wireEnd(el);
   $('#save').hidden = !(data.can_download && slides[i].type === 'photo');
   if (!paused && slides[i].ms) timer = setTimeout(() => show(i + 1), slides[i].ms);
@@ -134,14 +165,102 @@ $('#save').onclick = async e => {
   if (!paused && slides[i] === s) timer = setTimeout(() => show(i + 1), 2500);
 };
 
-function drawMap(node) {
-  if (!node || !window.L) return;
-  const route = data.recap.route;
-  const m = L.map(node, { zoomControl: false, attributionControl: true, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, touchZoom: false, keyboard: false });
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 16, attribution: '© OpenStreetMap' }).addTo(m);
-  const line = L.polyline(route, { color: '#D9A441', weight: 4 }).addTo(m);
-  (data.recap.places || []).forEach(p => L.circleMarker([p.lat, p.lng], { radius: 6, color: '#fff', fillColor: '#D9A441', fillOpacity: 1, weight: 2 }).addTo(m).bindTooltip(p.name, { permanent: true, direction: 'top', offset: [0, -6] }));
-  m.fitBounds(line.getBounds(), { padding: [30, 30], maxZoom: 12 });
+// ----- Maps -----
+const TILES = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+const toRad = x => x * Math.PI / 180;
+const km = (a, b) => { const dLat = toRad(b[0] - a[0]), dLng = toRad(b[1] - a[1]); const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a[0])) * Math.cos(toRad(b[0])) * Math.sin(dLng / 2) ** 2; return 12742 * Math.asin(Math.sqrt(h)); };
+// The route in photo order. Long jumps (flights) bend into arcs so they read as travel, not as a road.
+function buildPath(route) {
+  const out = [];
+  route.forEach((p, k) => {
+    const prev = route[k - 1];
+    if (prev && km(prev, p) > 150) {
+      const [a0, a1] = prev, [b0, b1] = p, d0 = b0 - a0, d1 = b1 - a1;
+      const c = [(a0 + b0) / 2 - d1 * 0.18, (a1 + b1) / 2 + d0 * 0.18];
+      for (let t = 1 / 24; t < 1; t += 1 / 24) out.push([(1 - t) ** 2 * a0 + 2 * (1 - t) * t * c[0] + t * t * b0, (1 - t) ** 2 * a1 + 2 * (1 - t) * t * c[1] + t * t * b1]);
+    }
+    out.push(p);
+  });
+  return out;
+}
+const nearestIndex = (pt, from = 0) => {
+  let best = -1, bd = Infinity;
+  for (let k = from; k < path.length; k++) { const d = km(pt, path[k]); if (d < bd) { bd = d; best = k; } }
+  if (from > 0 && bd > 3) return nearestIndex(pt, 0);
+  return best;
+};
+const baseMap = (node, opts = {}) => {
+  const m = L.map(node, { zoomControl: false, attributionControl: true, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, touchZoom: false, keyboard: false, boxZoom: false, ...opts });
+  L.tileLayer(TILES, { maxZoom: 16, attribution: '© OpenStreetMap' }).addTo(m);
+  m.attributionControl.setPrefix(false);
+  return m;
+};
+// Draw the route as if travelling it: the gold line grows from the first photo to the last, and each place appears as the line reaches it.
+let drawing = 0;
+const stopDrawing = () => { drawing++; };
+function drawMap(node, ms) {
+  if (!node || !window.L || !path.length) return;
+  const m = baseMap(node);
+  L.polyline(path, { color: '#F8F4E9', weight: 3, opacity: .35 }).addTo(m);
+  const line = L.polyline([path[0]], { color: '#D9A441', weight: 4, lineCap: 'round' }).addTo(m);
+  m.fitBounds(L.latLngBounds(path), { padding: [28, 28], maxZoom: 12 });
+  const stops = (data.recap.places || []).filter(p => p.lat != null).map(p => ({ ...p, at: nearestIndex([p.lat, p.lng]) }));
+  // Labels of stops close together go on alternate sides so they don't cover each other.
+  stops.forEach((st, k) => { const near = stops.slice(0, k).filter(o => km([o.lat, o.lng], [st.lat, st.lng]) < 400); st.below = near.length % 2 === 1; });
+  const head = L.circleMarker(path[0], { radius: 6, color: '#fff', weight: 2, fillColor: '#D9A441', fillOpacity: 1 }).addTo(m);
+  const lens = [0]; for (let k = 1; k < path.length; k++) lens.push(lens[k - 1] + Math.max(km(path[k - 1], path[k]), .05));
+  const total = lens[lens.length - 1] || 1, me = ++drawing, t0 = performance.now();
+  const shown = new Set();
+  const step = now => {
+    if (me !== drawing) return;
+    const f = Math.min(1, (now - t0) / ms), eased = 1 - (1 - f) ** 2, target = eased * total;
+    let k = 0; while (k < lens.length - 1 && lens[k + 1] <= target) k++;
+    const seg = k < path.length - 1 ? (target - lens[k]) / (lens[k + 1] - lens[k]) : 0;
+    const tip = k < path.length - 1 ? [path[k][0] + (path[k + 1][0] - path[k][0]) * seg, path[k][1] + (path[k + 1][1] - path[k][1]) * seg] : path[k];
+    line.setLatLngs([...path.slice(0, k + 1), tip]); head.setLatLng(tip);
+    for (const s of stops) if (!shown.has(s.name) && s.at <= k + (f >= 1 ? path.length : 0)) {
+      shown.add(s.name);
+      const mk = L.circleMarker([s.lat, s.lng], { radius: 6, color: '#fff', weight: 2, fillColor: '#123D2D', fillOpacity: 1, className: 'stop-in' }).addTo(m);
+      mk.bindTooltip(s.name, { permanent: true, direction: s.below ? 'bottom' : 'top', offset: [0, s.below ? 6 : -6], className: 'stop' });
+    }
+    if (f < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+// The corner map: follows each photo to where it was taken, with the road so far in gold.
+let mini = null, miniDone = null, miniHere = null, lastIdx = 0, lastAt = null;
+try { if (localStorage.getItem('miniFolded') === '1') $('#mini').classList.add('folded'); } catch {}
+$('#mini').addEventListener('click', e => {
+  e.stopPropagation();
+  const f = $('#mini').classList.toggle('folded');
+  try { localStorage.setItem('miniFolded', f ? '1' : '0'); } catch {}
+  if (!f && mini) setTimeout(() => mini.invalidateSize(), 400);
+});
+function follow(s) {
+  const box = $('#mini');
+  const located = data.photos.some(p => p.at);
+  if (s.type !== 'photo' || !located || !window.L || !path.length) { box.classList.remove('on'); return; }
+  const at = s.p.at || lastAt;
+  if (!at) { box.classList.remove('on'); return; }
+  box.classList.add('on');
+  if (!mini) {
+    mini = baseMap($('#miniMap'));
+    L.polyline(path, { color: '#123D2D', weight: 3, opacity: .45 }).addTo(mini);
+    miniDone = L.polyline([], { color: '#D9A441', weight: 4, lineCap: 'round' }).addTo(mini);
+    miniHere = L.marker(at, { icon: L.divIcon({ className: '', html: '<div class="here"></div>', iconSize: [14, 14] }), interactive: false }).addTo(mini);
+    mini.setView(at, 11, { animate: false });
+  }
+  const back = slides.indexOf(s) < (follow.prev ?? 0);
+  follow.prev = slides.indexOf(s);
+  const idx = nearestIndex(at, back ? 0 : lastIdx);
+  lastIdx = idx; lastAt = at;
+  miniDone.setLatLngs(path.slice(0, idx + 1));
+  miniHere.setLatLng(at);
+  const jump = km(mini.getCenter() ? [mini.getCenter().lat, mini.getCenter().lng] : at, at);
+  // A long jump zooms out to show the trip across the map; the next nearby photo zooms back in.
+  if (jump > 60) mini.flyTo(at, jump > 600 ? 5 : 8, { duration: 1.6 });
+  else if (mini.getZoom() < 10) mini.flyTo(at, 11, { duration: 1.2 });
+  else mini.panTo(at, { animate: true, duration: 1 });
 }
 
 function wireEnd(el) {

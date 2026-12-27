@@ -91,6 +91,9 @@ addCol('users', 'reset_hash', 'TEXT');
 addCol('users', 'reset_expires', 'INTEGER');
 addCol('keys', 'allow_download', 'INTEGER DEFAULT 0'); // the owner lets the recipient save the album's photos
 addCol('photos', 'bytes', 'INTEGER');
+addCol('photos', 'place', 'TEXT');                   // name of a place the owner picked by hand
+addCol('photos', 'loc_manual', 'INTEGER DEFAULT 0'); // 1 when the location was added by hand, not from the camera
+addCol('trips', 'show_route', 'INTEGER DEFAULT 1');  // show the route map in the slideshow
 addCol('photos', 'thumb_bytes', 'INTEGER');
 db.exec(`
 CREATE TABLE IF NOT EXISTS events (t INTEGER NOT NULL, user_id TEXT, type TEXT NOT NULL, n INTEGER DEFAULT 1);
@@ -233,6 +236,8 @@ app.put('/api/home', requireUser, (req, res) => {
   db.prepare('UPDATE users SET home=? WHERE id=?').run(JSON.stringify(home), currentUser(req).id);
   // Mementos shared with guests move with you.
   db.prepare("UPDATE keys SET home=? WHERE holder_id=? AND visibility='home'").run(JSON.stringify(home), currentUser(req).id);
+  // Maps leave out the area around home, so redraw them for the new spot.
+  (async () => { for (const t of db.prepare('SELECT id FROM trips WHERE owner_id=?').all(currentUser(req).id)) await refreshRecap(t.id).catch(() => {}); })();
   res.json({ ok: true });
 });
 
@@ -266,7 +271,18 @@ const tripPhotos = (tripId, guestOnly) => db.prepare(
   `SELECT id, taken_at, lat, lng, width, height, guest_safe FROM photos WHERE trip_id=? ${guestOnly ? 'AND guest_safe=1' : ''}
    ORDER BY sort_order IS NULL, sort_order, COALESCE(taken_at, created_at), created_at`
 ).all(tripId);
-const tripOut = t => t && { ...t, recap: JSON.parse(t.recap || '{}') };
+const tripOut = t => t && { ...t, recap: JSON.parse(t.recap || '{}'), show_route: t.show_route !== 0 };
+// What the slideshow gets: no route when the owner turned it off.
+const viewRecap = t => t.show_route ? t.recap : { ...t.recap, route: [], places: (t.recap.places || []).map(({ name }) => ({ name })) };
+// Each photo's spot for the follow-along map: rounded, and never near the owner's home.
+const ownerHome = tripId => { const h = db.prepare('SELECT u.home FROM trips t JOIN users u ON u.id=t.owner_id WHERE t.id=?').get(tripId)?.home; return h ? JSON.parse(h) : null; };
+const HOME_KM = 1;
+const nearHome = (home, p) => !!home && hav(home, p) < HOME_KM;
+const viewPhotos = (t, all) => {
+  const home = ownerHome(t.id);
+  return tripPhotos(t.id, !all).map(p => ({ id: p.id, w: p.width, h: p.height, taken_at: p.taken_at, url: `/media/${p.id}.jpg`, thumb: `/media/${p.id}_t.jpg`,
+    at: t.show_route && p.lat != null && p.lng != null && !nearHome(home, p) ? [Math.round(p.lat * 1e3) / 1e3, Math.round(p.lng * 1e3) / 1e3] : null }));
+};
 const firstPhoto = tripId => db.prepare('SELECT id FROM photos WHERE trip_id=? AND guest_safe=1 ORDER BY taken_at LIMIT 1').get(tripId)?.id || null;
 
 app.get('/api/trips', requireUser, (req, res) => {
@@ -453,9 +469,12 @@ async function placeName(lat, lng) {
 async function refreshRecap(tripId) {
   const photos = tripPhotos(tripId, true); // guest-safe photos only, so hidden photos never reveal where or when
   const dated = photos.filter(p => p.taken_at).map(p => p.taken_at);
-  const pts = photos.filter(p => p.lat != null && p.lng != null).sort((a, b) => (a.taken_at || 0) - (b.taken_at || 0));
+  const located = photos.filter(p => p.lat != null && p.lng != null).sort((a, b) => (a.taken_at || 0) - (b.taken_at || 0));
   let km = 0;
-  for (let i = 1; i < pts.length; i++) { const d = hav(pts[i - 1], pts[i]); if (d > 0.3) km += d; }
+  for (let i = 1; i < located.length; i++) { const d = hav(located[i - 1], located[i]); if (d > 0.3) km += d; }
+  // Photos taken around the owner's home never appear on the map or as a place, so recipients can't see where they live.
+  const home = ownerHome(tripId);
+  const pts = located.filter(p => !nearHome(home, p));
   const stops = [];
   for (const p of pts) {
     const near = stops.find(s => hav(s, p) < 25);
@@ -466,7 +485,7 @@ async function refreshRecap(tripId) {
     start: dated.length ? Math.min(...dated) : null,
     end: dated.length ? Math.max(...dated) : null,
     days: dated.length ? Math.round((Math.max(...dated) - Math.min(...dated)) / 864e5) + 1 : null,
-    km: Math.round(km), photos: photos.length,
+    km: Math.round(km), photos: photos.length, located: located.length,
     route: route.length > 400 ? route.filter((_, i) => i % Math.ceil(route.length / 400) === 0) : route,
     places: [], countries: []
   };
@@ -727,9 +746,9 @@ app.get('/api/mementos/:id/view', requireUser, (req, res) => {
   const all = owner && req.query.all === '1';
   logEvent(u.id, 'open');
   res.json({
-    title: t.title, subtitle: t.subtitle, recap: t.recap, summary: summaryOf(t),
+    title: t.title, subtitle: t.subtitle, recap: viewRecap(t), summary: summaryOf(t),
     can_download: owner || (!guest && !!m.active && !!m.allow_download),
-    photos: tripPhotos(t.id, !all).map(p => ({ id: p.id, w: p.width, h: p.height, taken_at: p.taken_at, url: `/media/${p.id}.jpg`, thumb: `/media/${p.id}_t.jpg` })),
+    photos: viewPhotos(t, all),
     memento: { id: m.id, label: m.label, from_name: m.from_name, message: guest ? '' : m.message, can_reply: !owner && !guest,
       shared_by: guest ? db.prepare('SELECT name FROM users WHERE id=?').get(m.holder_id)?.name : null }
   });
@@ -739,8 +758,7 @@ app.get('/api/trips/:id/view', requireUser, (req, res) => {
   const t = tripOut(myTrip(req, req.params.id));
   if (!t) return res.status(404).json({ error: 'Not found' });
   const all = req.query.all === '1';
-  res.json({ title: t.title, subtitle: t.subtitle, recap: t.recap, summary: summaryOf(t), can_download: true,
-    photos: tripPhotos(t.id, !all).map(p => ({ id: p.id, w: p.width, h: p.height, taken_at: p.taken_at, url: `/media/${p.id}.jpg`, thumb: `/media/${p.id}_t.jpg` })) });
+  res.json({ title: t.title, subtitle: t.subtitle, recap: viewRecap(t), summary: summaryOf(t), can_download: true, photos: viewPhotos(t, all) });
 });
 app.post('/api/mementos/:id/reply', requireUser, (req, res) => {
   const m = mementoRow(req.params.id), u = currentUser(req);
@@ -985,6 +1003,58 @@ app.put('/api/mementos/:id/download', requireUser, (req, res) => {
   if (!m) return res.status(404).json({ error: 'Not found' });
   db.prepare('UPDATE keys SET allow_download=? WHERE id=?').run(req.body.allow ? 1 : 0, m.id);
   res.json({ ok: true });
+});
+
+// ---------- Route switch and places added by hand ----------
+app.put('/api/trips/:id/route', requireUser, (req, res) => {
+  const t = myTrip(req, req.params.id);
+  if (!t) return res.status(404).json({ error: 'Not found' });
+  db.prepare('UPDATE trips SET show_route=? WHERE id=?').run(req.body.show ? 1 : 0, t.id);
+  res.json({ ok: true });
+});
+// Search for a place by name (OpenStreetMap). Shares the one-request-a-second limit with place names.
+const searchCache = new Map();
+app.get('/api/places', requireUser, async (req, res) => {
+  const q = String(req.query.q || '').trim().slice(0, 120);
+  if (q.length < 2) return res.json({ places: [] });
+  if (limited('places', currentUser(req).id, 40, 600e3)) return res.status(429).json({ error: 'Too many searches. Wait a minute and try again.' });
+  const key = q.toLowerCase();
+  if (searchCache.has(key)) return res.json({ places: searchCache.get(key) });
+  const wait = 1100 - (Date.now() - lastGeo); if (wait > 0) await new Promise(r => setTimeout(r, wait));
+  lastGeo = Date.now();
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q=${encodeURIComponent(q)}`,
+      { headers: { 'User-Agent': `Memento/0.1 (${CONTACT_EMAIL})`, 'Accept-Language': 'en' }, signal: AbortSignal.timeout(8000) });
+    const j = await r.json();
+    const places = (Array.isArray(j) ? j : []).map(x => {
+      const parts = String(x.display_name || '').split(',').map(s => s.trim());
+      return { name: x.name || parts[0], detail: parts.slice(1).filter((v, i, a) => a.indexOf(v) === i).slice(-3).join(', '), lat: Number(Number(x.lat).toFixed(5)), lng: Number(Number(x.lon).toFixed(5)) };
+    }).filter(p => Number.isFinite(p.lat) && Number.isFinite(p.lng));
+    if (searchCache.size > 2000) searchCache.clear();
+    searchCache.set(key, places);
+    res.json({ places });
+  } catch { res.status(502).json({ error: "Place search isn't answering right now. Try again in a moment." }); }
+});
+// Put a place on one or more photos (or take a hand-added place off).
+app.post('/api/trips/:id/locate', requireUser, (req, res) => {
+  const t = myTrip(req, req.params.id);
+  if (!t) return res.status(404).json({ error: 'Not found' });
+  const ids = (Array.isArray(req.body.photo_ids) ? req.body.photo_ids : []).map(String).slice(0, 2000);
+  const mine = new Set(db.prepare('SELECT id FROM photos WHERE trip_id=?').all(t.id).map(p => p.id));
+  const target = ids.filter(i => mine.has(i));
+  if (!target.length) return res.status(400).json({ error: 'Pick at least one photo.' });
+  if (req.body.clear) {
+    const st = db.prepare('UPDATE photos SET lat=NULL, lng=NULL, place=NULL, loc_manual=0 WHERE id=? AND loc_manual=1');
+    db.transaction(() => target.forEach(i => st.run(i)))();
+  } else {
+    const lat = Number(req.body.lat), lng = Number(req.body.lng);
+    if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) return res.status(400).json({ error: 'Pick a place from the list.' });
+    const place = String(req.body.place || '').trim().slice(0, 120) || null;
+    const st = db.prepare('UPDATE photos SET lat=?, lng=?, place=?, loc_manual=1 WHERE id=?');
+    db.transaction(() => target.forEach(i => st.run(Math.round(lat * 1e5) / 1e5, Math.round(lng * 1e5) / 1e5, place, i)))();
+  }
+  refreshRecap(t.id).catch(e => console.error('recap', e.message));
+  res.json({ ok: true, updated: target.length });
 });
 
 // ---------- Support access: a customer opens one album to support for 7 days ----------
