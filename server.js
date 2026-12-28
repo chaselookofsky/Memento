@@ -85,8 +85,15 @@ addCol('trips', 'custom_order', 'INTEGER DEFAULT 0');
 addCol('users', 'is_admin', 'INTEGER DEFAULT 0');
 addCol('users', 'suspended', 'INTEGER DEFAULT 0');
 addCol('users', 'last_seen', 'INTEGER');
-addCol('users', 'plan', 'TEXT');                 // null = free; 'creator' | 'plus' | 'pro'
+addCol('users', 'plan', 'TEXT');                 // null = Free; 'base' | 'standard' | 'pro' | 'proplus'
 addCol('users', 'plan_paid', 'INTEGER DEFAULT 0'); // 1 only when billing charges for it; admin-given plans are complimentary
+// Free months from support: the plan given runs until plan_until, then the account goes back to what it had before.
+addCol('users', 'plan_until', 'INTEGER');
+addCol('users', 'plan_prev', 'TEXT');
+addCol('users', 'plan_prev_paid', 'INTEGER DEFAULT 0');
+// Old plan names from before the launch tiers.
+db.prepare("UPDATE users SET plan='base' WHERE plan='creator'").run();
+db.prepare("UPDATE users SET plan='standard' WHERE plan='plus'").run();
 addCol('users', 'reset_hash', 'TEXT');
 addCol('users', 'reset_expires', 'INTEGER');
 addCol('keys', 'allow_download', 'INTEGER DEFAULT 0'); // the owner lets the recipient save the album's photos
@@ -234,7 +241,10 @@ app.post('/api/login', (req, res) => {
 app.post('/api/logout', (req, res) => { res.setHeader('Set-Cookie', 'ms=; Path=/; Max-Age=0'); res.json({ ok: true }); });
 app.get('/api/me', (req, res) => {
   const u = currentUser(req);
-  res.json({ user: u && { id: u.id, name: u.name, email: u.email }, home: u?.home ? JSON.parse(u.home) : null, admin: isAdmin(u), beta: !!BETA_CODE });
+  if (u) endFreeMonths();
+  const pl = u && db.prepare('SELECT plan, plan_until, plan_prev FROM users WHERE id=?').get(u.id);
+  res.json({ user: u && { id: u.id, name: u.name, email: u.email }, home: u?.home ? JSON.parse(u.home) : null, admin: isAdmin(u), beta: !!BETA_CODE,
+    plan: pl && { key: pl.plan, name: planName(pl.plan), free_until: pl.plan_until || null, then: pl.plan_until ? planName(pl.plan_prev) : null } });
 });
 app.put('/api/home', requireUser, (req, res) => {
   const lat = Number(req.body.lat), lng = Number(req.body.lng);
@@ -1198,7 +1208,22 @@ app.post('/api/reset', (req, res) => {
 });
 
 // ---------- Admin (every route checks admin rights; the mode switch only changes what the page shows) ----------
-const PLAN_DEFAULTS = { creator: { name: 'Creator', price: 1.99 }, plus: { name: 'Plus', price: 5.99 }, pro: { name: 'Pro', price: 15.99 } };
+// Launch tiers. Free = no plan (viewing gifts and shared albums).
+const PLAN_DEFAULTS = {
+  base: { name: 'Base', price: 1.99, photos: 20000, video_min: 30 },
+  standard: { name: 'Standard', price: 4.99, photos: 50000, video_min: 180 },
+  pro: { name: 'Pro', price: 7.99, photos: 50000, video_min: 600 },
+  proplus: { name: 'Pro Plus', price: 19.99, photos: 50000, video_min: 900, high_res: true }
+};
+const planName = k => (k && PLAN_DEFAULTS[k]?.name) || 'Free';
+// End free months that have run out: back to the plan (and billing) the account had before.
+function endFreeMonths() {
+  for (const u of db.prepare('SELECT id, email, plan, plan_prev, plan_prev_paid FROM users WHERE plan_until IS NOT NULL AND plan_until<=?').all(Date.now())) {
+    db.prepare('UPDATE users SET plan=?, plan_paid=?, plan_until=NULL, plan_prev=NULL, plan_prev_paid=0 WHERE id=?').run(u.plan_prev, u.plan_prev_paid ? 1 : 0, u.id);
+    logAdmin(null, 'Free months ended', u.id, `${planName(u.plan)} → ${planName(u.plan_prev)}${u.plan_prev_paid ? ' (billing resumes)' : ''}`);
+  }
+}
+setInterval(() => { try { endFreeMonths(); } catch (e) { console.error('plans', e.message); } }, 10 * 60e3).unref();
 const RATE_DEFAULTS = { storage_gb_month: 0.015, storage_copies: 2, hosting_month: 7, other_month: 0, store_fee_pct: 15 };
 const adminRates = () => ({ ...RATE_DEFAULTS, ...(getSetting('admin_rates') || {}) });
 const adminPlans = () => { const p = getSetting('admin_plans') || {}; return Object.fromEntries(Object.entries(PLAN_DEFAULTS).map(([k, v]) => [k, { ...v, ...(p[k] || {}) }])); };
@@ -1207,6 +1232,7 @@ const userBytes = () => db.prepare('SELECT t.owner_id AS uid, SUM(COALESCE(p.byt
 const admin = (req) => currentUser(req);
 
 app.get('/api/admin/stats', requireUser, requireAdmin, (req, res) => {
+  endFreeMonths();
   const now = Date.now(), D = 864e5, one = (q, ...a) => Object.values(db.prepare(q).get(...a))[0] || 0;
   const users = {
     total: one('SELECT COUNT(*) FROM users'), new_7: one('SELECT COUNT(*) FROM users WHERE created_at>?', now - 7 * D), new_30: one('SELECT COUNT(*) FROM users WHERE created_at>?', now - 30 * D),
@@ -1244,7 +1270,9 @@ app.get('/api/admin/stats', requireUser, requireAdmin, (req, res) => {
   };
   const rates = adminRates(), plans = adminPlans();
   const tiers = Object.entries(plans).map(([k, p]) => ({ key: k, name: p.name, price: p.price,
-    paid: one('SELECT COUNT(*) FROM users WHERE plan=? AND plan_paid=1', k), comp: one('SELECT COUNT(*) FROM users WHERE plan=? AND plan_paid=0', k) }));
+    paid: one('SELECT COUNT(*) FROM users WHERE plan=? AND plan_paid=1', k), comp: one('SELECT COUNT(*) FROM users WHERE plan=? AND plan_paid=0', k),
+    comp_ending: one('SELECT COUNT(*) FROM users WHERE plan=? AND plan_until IS NOT NULL', k) }));
+  tiers.unshift({ key: 'free', name: 'Free', price: 0, paid: 0, comp: one('SELECT COUNT(*) FROM users WHERE plan IS NULL'), comp_ending: 0 });
   const gross = tiers.reduce((a, t) => a + t.paid * t.price, 0), fees = gross * rates.store_fee_pct / 100;
   const storageCost = storage.total / GB * rates.storage_gb_month * rates.storage_copies;
   const costs = { storage: storageCost, hosting: rates.hosting_month, other: rates.other_month };
@@ -1265,13 +1293,15 @@ app.put('/api/admin/rates', requireUser, requireAdmin, (req, res) => {
 
 const userSummary = u => {
   const one = (q, ...a) => Object.values(db.prepare(q).get(...a))[0] || 0;
-  return { id: u.id, name: u.name, email: u.email, created_at: u.created_at, last_seen: u.last_seen, plan: u.plan, plan_paid: !!u.plan_paid,
+  return { id: u.id, name: u.name, email: u.email, created_at: u.created_at, last_seen: u.last_seen, plan: u.plan, plan_name: planName(u.plan), plan_paid: !!u.plan_paid,
+    plan_until: u.plan_until || null, plan_after: u.plan_until ? planName(u.plan_prev) + (u.plan_prev_paid ? ' (paying)' : '') : null,
     suspended: !!u.suspended, admin: isAdmin(u), owner_admin: isOwnerAdmin(u),
     albums: one('SELECT COUNT(*) FROM trips WHERE owner_id=?', u.id),
     photos: one('SELECT COUNT(*) FROM photos p JOIN trips t ON t.id=p.trip_id WHERE t.owner_id=?', u.id),
     bytes: one('SELECT SUM(COALESCE(p.bytes,0)+COALESCE(p.thumb_bytes,0)) FROM photos p JOIN trips t ON t.id=p.trip_id WHERE t.owner_id=?', u.id) };
 };
 app.get('/api/admin/users', requireUser, requireAdmin, (req, res) => {
+  endFreeMonths();
   const q = String(req.query.q || '').trim().toLowerCase().slice(0, 100);
   const rows = q
     ? db.prepare("SELECT * FROM users WHERE lower(email) LIKE ? OR lower(name) LIKE ? ORDER BY COALESCE(last_seen, created_at) DESC LIMIT 50").all(`%${q}%`, `%${q}%`)
@@ -1280,6 +1310,7 @@ app.get('/api/admin/users', requireUser, requireAdmin, (req, res) => {
 });
 const targetUser = id => db.prepare('SELECT * FROM users WHERE id=?').get(String(id));
 app.get('/api/admin/users/:id', requireUser, requireAdmin, (req, res) => {
+  endFreeMonths();
   const u = targetUser(req.params.id);
   if (!u) return res.status(404).json({ error: 'Not found' });
   // Names, counts and sizes only: no photos, captions or messages.
@@ -1320,16 +1351,39 @@ app.post('/api/admin/users/:id/admin', requireUser, requireAdmin, (req, res) => 
   logAdmin(me.id, req.body.admin ? 'Made someone an admin' : 'Removed admin rights', u.id, u.email);
   res.json({ ok: true });
 });
-// A complimentary plan (for testing or as a thank-you). Paid plans will come from billing, not from here.
+// Free access to a plan: for 1–6 months (then back to what they had, billing included), or with no end date.
+// Paid plans themselves come from billing, not from here.
 app.post('/api/admin/users/:id/plan', requireUser, requireAdmin, (req, res) => {
+  endFreeMonths();
   const u = targetUser(req.params.id), plan = req.body.plan ? String(req.body.plan) : null;
   if (!u) return res.status(404).json({ error: 'Not found' });
   if (plan && !PLAN_DEFAULTS[plan]) return res.status(400).json({ error: 'Unknown plan.' });
-  if (u.plan_paid) return res.status(400).json({ error: 'This person pays for their plan; change it through billing.' });
-  db.prepare('UPDATE users SET plan=?, plan_paid=0 WHERE id=?').run(plan, u.id);
-  logAdmin(admin(req).id, plan ? `Gave a complimentary ${adminPlans()[plan].name} plan` : 'Removed a complimentary plan', u.id, u.email);
+  const months = req.body.months == null || req.body.months === '' ? 0 : Number(req.body.months);
+  if (!Number.isInteger(months) || months < 0 || months > 6) return res.status(400).json({ error: 'Pick 1 to 6 months, or no end date.' });
+  const me = admin(req);
+  if (!plan) {
+    // End free access now: back to what they had before (or Free).
+    if (u.plan_until) db.prepare('UPDATE users SET plan=plan_prev, plan_paid=plan_prev_paid, plan_until=NULL, plan_prev=NULL, plan_prev_paid=0 WHERE id=?').run(u.id);
+    else if (u.plan_paid) return res.status(400).json({ error: 'This person pays for their plan; change it through billing.' });
+    else db.prepare('UPDATE users SET plan=NULL, plan_paid=0 WHERE id=?').run(u.id);
+    logAdmin(me.id, 'Ended free access', u.id, u.email);
+    return res.json({ ok: true });
+  }
+  // Remember what they had (the first time), so it comes back when the free months end.
+  const prev = u.plan_until ? u.plan_prev : u.plan, prevPaid = u.plan_until ? u.plan_prev_paid : u.plan_paid;
+  if (months) {
+    const end = new Date(); end.setMonth(end.getMonth() + months);
+    db.prepare('UPDATE users SET plan=?, plan_paid=0, plan_until=?, plan_prev=?, plan_prev_paid=? WHERE id=?').run(plan, end.getTime(), prev, prevPaid ? 1 : 0, u.id);
+    logAdmin(me.id, `Gave ${months} month${months === 1 ? '' : 's'} of ${planName(plan)} free`, u.id,
+      `${u.email}; until ${end.toISOString().slice(0, 10)}, then ${planName(prev)}${prevPaid ? ' with billing resumed' : ''}`);
+  } else {
+    if (u.plan_paid && !u.plan_until) return res.status(400).json({ error: 'This person pays for their plan. Give free months instead, so billing resumes after.' });
+    db.prepare('UPDATE users SET plan=?, plan_paid=0, plan_until=NULL, plan_prev=NULL, plan_prev_paid=0 WHERE id=?').run(plan, u.id);
+    logAdmin(me.id, `Gave ${planName(plan)} free, no end date`, u.id, u.email);
+  }
   res.json({ ok: true });
 });
+
 // Move a memento to someone else's shelf (for example, a gift claimed by the wrong account).
 app.post('/api/admin/mementos/:id/move', requireUser, requireAdmin, (req, res) => {
   const m = mementoRow(req.params.id), to = db.prepare('SELECT id, email FROM users WHERE email=?').get(cleanEmail(req.body.email));

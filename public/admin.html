@@ -107,7 +107,8 @@ const num = (n, d = 0) => Number(n || 0).toLocaleString(undefined, { maximumFrac
 const ago = t => { if (!t) return 'never'; const m = (Date.now() - t) / 60e3; if (m < 2) return 'just now'; if (m < 60) return `${Math.round(m)} min ago`; const h = m / 60; if (h < 24) return `${Math.round(h)} h ago`; const d = h / 24; return d < 30 ? `${Math.round(d)} days ago` : new Date(t).toLocaleDateString(); };
 const when = t => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const kv = rows => rows.map(([k, v, cls]) => `<dt class="${cls || ''}">${esc(k)}</dt><dd class="${cls || ''}">${v}</dd>`).join('');
-const PLAN_NAMES = { creator: 'Creator', plus: 'Plus', pro: 'Pro' };
+const PLAN_NAMES = { base: 'Base', standard: 'Standard', pro: 'Pro', proplus: 'Pro Plus' };
+const day = t => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 
 // A single-series column chart: one bar per day, hover for the exact value.
 function columns(values, days) {
@@ -141,10 +142,10 @@ async function dashboard() {
   $('#kvAvg').innerHTML = kv([['Storage per user (average)', bytes(s.averages.storage_per_user)], ['Storage per user (median)', bytes(s.averages.storage_median)],
     ['Albums per user', num(s.averages.albums_per_user, 1)], ['Photos per user', num(s.averages.photos_per_user, 1)], ['Mementos per user', num(s.averages.mementos_per_user, 1)],
     ['Photos per album', num(s.averages.photos_per_album, 1)]]);
-  $('#revenue').innerHTML = `<table class="t"><thead><tr><th>Plan</th><th class="n">Price</th><th class="n">Paying</th><th class="n">Free (comp)</th></tr></thead><tbody>
-    ${s.tiers.map(t => `<tr><td>${esc(t.name)}</td><td class="n">${money(t.price)}</td><td class="n">${t.paid}</td><td class="n">${t.comp}</td></tr>`).join('')}</tbody></table>
+  $('#revenue').innerHTML = `<table class="t"><thead><tr><th>Plan</th><th class="n">Price</th><th class="n">Paying</th><th class="n">Not paying</th></tr></thead><tbody>
+    ${s.tiers.map(t => `<tr><td>${esc(t.name)}</td><td class="n">${t.key === 'free' ? '—' : money(t.price)}</td><td class="n">${t.key === 'free' ? '' : t.paid}</td><td class="n">${t.comp}${t.comp_ending ? `<div class="muted small">${t.comp_ending} with an end date</div>` : ''}</td></tr>`).join('')}</tbody></table>
     <dl class="kv" style="margin-top:10px">${kv([['Gross', money(s.revenue.gross)], [`App store and payment fees (${s.rates.store_fee_pct}%)`, '−' + money(s.revenue.fees)], ['Net revenue', money(s.revenue.net), 'sum']])}</dl>
-    ${s.revenue.billing_connected ? '' : '<p class="note" style="margin-bottom:0">Billing isn\'t connected yet, so revenue shows $0. It fills in once subscriptions are live. Plans you give in Users count as free.</p>'}`;
+    ${s.revenue.billing_connected ? '' : '<p class="note" style="margin-bottom:0">Billing isn\'t connected yet, so revenue shows $0. It fills in once subscriptions are live. Free access you give in Users does not count as revenue.</p>'}`;
   $('#kvCosts').innerHTML = kv([[`Storage (${bytes(s.storage.total)} × ${s.rates.storage_copies} copies)`, money(s.costs.storage)], ['Hosting', money(s.costs.hosting)], ['Other', money(s.costs.other)],
     ['Total costs', money(s.costs.total), 'sum'], ['Net revenue', money(s.revenue.net)], ['Margin', money(s.margin), 'sum'],
     ['Cost per user', money(s.per_user.cost)], ['Revenue per user', money(s.per_user.revenue)]]);
@@ -170,7 +171,7 @@ let searchTimer;
 async function listUsers() {
   const { users } = await api('/api/admin/users?q=' + encodeURIComponent($('#q').value));
   $('#users').innerHTML = users.length ? users.map(u => `<tr class="urow" data-user="${u.id}">
-    <td>${esc(u.name)}${u.admin ? '<span class="pill">Admin</span>' : ''}${u.suspended ? '<span class="pill off">Paused</span>' : ''}${u.plan ? `<span class="pill ok">${PLAN_NAMES[u.plan]}${u.plan_paid ? '' : ' · free'}</span>` : ''}<div class="muted small">${esc(u.email)}</div></td>
+    <td>${esc(u.name)}${u.admin ? '<span class="pill">Admin</span>' : ''}${u.suspended ? '<span class="pill off">Paused</span>' : ''}${u.plan ? `<span class="pill ok">${esc(u.plan_name)}${u.plan_paid ? '' : u.plan_until ? ' · free until ' + day(u.plan_until) : ' · free'}</span>` : ''}<div class="muted small">${esc(u.email)}</div></td>
     <td class="n">${u.albums}</td><td class="n">${u.photos}</td><td class="n">${bytes(u.bytes)}</td><td>${ago(u.last_seen)}</td></tr>`).join('')
     : '<tr><td colspan="5" class="muted">No one matches.</td></tr>';
 }
@@ -185,7 +186,7 @@ async function userDetail(id) {
     <div class="muted">${esc(u.email)}${u.admin ? '<span class="pill">Admin</span>' : ''}${u.suspended ? '<span class="pill off">Paused</span>' : ''}</div>
     <div class="cols" style="margin-top:14px">
       <div class="card"><h3>Account</h3><dl class="kv">${kv([['Joined', new Date(u.created_at).toLocaleDateString()], ['Last active', ago(u.last_seen)],
-        ['Plan', u.plan ? `${PLAN_NAMES[u.plan]}${u.plan_paid ? ' (paying)' : ' (free)'}` : 'Free'], ['Albums', u.albums], ['Photos', num(u.photos)], ['Storage', bytes(u.bytes)], ['Home location set', u.home_set ? 'Yes' : 'No']])}</dl></div>
+        ['Plan', u.plan_until ? `${esc(u.plan_name)}, free until ${day(u.plan_until)}, then ${esc(u.plan_after)}` : u.plan ? `${esc(u.plan_name)}${u.plan_paid ? ' (paying)' : ' (free, no end date)'}` : 'Free'], ['Albums', u.albums], ['Photos', num(u.photos)], ['Storage', bytes(u.bytes)], ['Home location set', u.home_set ? 'Yes' : 'No']])}</dl></div>
       <div class="card"><h3>Support actions</h3>
         <div class="actbar" style="margin-top:0">
           <button data-do="reset">Make a password-reset link</button>
@@ -193,9 +194,14 @@ async function userDetail(id) {
           <button data-do="admin">${u.admin ? 'Remove admin rights' : 'Make admin'}</button>`}
         </div>
         <div id="resetOut"></div>
-        <label for="planSel">Free plan</label>
-        <div class="row"><select id="planSel" ${u.plan_paid ? 'disabled' : ''} style="flex:1;margin:0"><option value="">None (free account)</option>${Object.entries(PLAN_NAMES).map(([k, n]) => `<option value="${k}" ${u.plan === k ? 'selected' : ''}>${n}</option>`).join('')}</select><button data-do="plan" ${u.plan_paid ? 'disabled' : ''}>Set</button></div>
-        <p class="muted small">${u.plan_paid ? 'They pay for this plan; change it through billing.' : 'For testing or a thank-you. Free plans don\'t count as revenue.'}</p>
+        <label for="planSel">Give free access</label>
+        <div class="row" style="flex-wrap:wrap">
+          <select id="planSel" style="flex:1;min-width:120px;margin:0">${Object.entries(PLAN_NAMES).map(([k, n]) => `<option value="${k}" ${u.plan === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
+          <select id="monthsSel" style="flex:1;min-width:120px;margin:0">${[1, 2, 3, 4, 5, 6].map(m => `<option value="${m}" ${m === 3 ? 'selected' : ''}>${m} month${m === 1 ? '' : 's'}</option>`).join('')}${u.plan_paid && !u.plan_until ? '' : '<option value="0">No end date</option>'}</select>
+          <button data-do="plan">Give</button>
+        </div>
+        <p class="muted small">When the months end, the account goes back to ${u.plan_until ? esc(u.plan_after) : u.plan ? esc(u.plan_name) + (u.plan_paid ? ', and billing resumes' : '') : 'Free'}. Free access doesn't count as revenue.</p>
+        ${u.plan && !u.plan_paid || u.plan_until ? '<div class="actbar" style="margin-top:0"><button data-do="endplan">End free access now</button></div>' : ''}
         ${u.owner_admin ? '' : '<div class="actbar"><button data-do="delete" class="danger">Delete account</button></div>'}
       </div>
     </div>
@@ -237,7 +243,15 @@ async function userDetail(id) {
         if (!u.admin && !confirm(`Make ${u.email} an admin? They'll see the dashboard, every account and the support tools.`)) return;
         await api(`/api/admin/users/${u.id}/admin`, { method: 'POST', body: { admin: !u.admin } }); toast('Updated'); userDetail(u.id);
       }
-      if (act === 'plan') { await api(`/api/admin/users/${u.id}/plan`, { method: 'POST', body: { plan: $('#planSel').value || null } }); toast('Plan updated'); userDetail(u.id); }
+      if (act === 'plan') {
+        const m = Number($('#monthsSel').value), name = PLAN_NAMES[$('#planSel').value];
+        if (!confirm(m ? `Give ${u.email} ${m} month${m === 1 ? '' : 's'} of ${name} free?` : `Give ${u.email} ${name} free with no end date?`)) return;
+        await api(`/api/admin/users/${u.id}/plan`, { method: 'POST', body: { plan: $('#planSel').value, months: m } }); toast('Free access given'); userDetail(u.id);
+      }
+      if (act === 'endplan') {
+        if (!confirm(`End ${u.email}'s free access now?`)) return;
+        await api(`/api/admin/users/${u.id}/plan`, { method: 'POST', body: { plan: null } }); toast('Free access ended'); userDetail(u.id);
+      }
       if (act === 'delete') {
         const typed = prompt(`Delete ${u.email}? This permanently deletes their albums and photos. Gifts on their shelf go back to whoever gave them.\n\nType their email to confirm.`);
         if (typed === null) return;

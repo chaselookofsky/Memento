@@ -15,6 +15,7 @@
   <div class="card">
     <h3 id="name"></h3>
     <div class="muted" id="email"></div>
+    <p style="margin:10px 0 0">Plan: <span class="tag" id="planName">Free</span> <span class="muted small" id="planNote"></span></p>
     <p><button id="logout">Sign out</button></p>
   </div>
 
@@ -46,6 +47,12 @@ async function init() {
   mountChrome('account');
   $('#name').textContent = me.user.name;
   $('#email').textContent = me.user.email;
+  if (me.plan) {
+    $('#planName').textContent = me.plan.name;
+    $('#planNote').textContent = me.plan.free_until
+      ? `Free until ${new Date(me.plan.free_until).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' })}, then ${me.plan.then}`
+      : '';
+  }
   if (me.home) $('#homeText').textContent = `Home set ${new Date(me.home.set_at).toLocaleDateString()}. Scanning matches the mementos on your shelf here. Update it if you move.`;
   if (me.admin) {
     $('#modeCard').classList.remove('hide');
